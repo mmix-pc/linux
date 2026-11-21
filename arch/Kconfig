@@ -1157,6 +1157,12 @@ config ARCH_WANTS_MODULES_DATA_IN_VMALLOC
 	  For architectures like powerpc/32 which have constraints on module
 	  allocation and need to allocate module data outside of module area.
 
+config ARCH_WANTS_MODULES_TEXT_IN_LINEAR_MAP
+	bool
+	help
+	  Select this if loadable module text must execute from the kernel's
+	  linear mapping of physical memory.
+
 config ARCH_WANTS_MODULES_TEXT_SECTIONS
 	bool
 	help

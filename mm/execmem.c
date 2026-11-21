@@ -9,6 +9,7 @@
 #define pr_fmt(fmt) "execmem: " fmt
 
 #include <linux/mm.h>
+#include <linux/slab.h>
 #include <linux/mutex.h>
 #include <linux/vmalloc.h>
 #include <linux/execmem.h>
@@ -472,6 +473,10 @@ void *execmem_alloc(enum execmem_type type, size_t size)
 
 	size = PAGE_ALIGN(size);
 
+	if (IS_ENABLED(CONFIG_ARCH_WANTS_MODULES_TEXT_IN_LINEAR_MAP) &&
+	    type == EXECMEM_MODULE_TEXT)
+		return size ? kmalloc(size, GFP_KERNEL | __GFP_NOWARN) : NULL;
+
 	if (use_cache)
 		p = execmem_cache_alloc(range, size);
 	else
@@ -503,7 +508,10 @@ void execmem_free(void *ptr)
 	 */
 	WARN_ON(in_interrupt());
 
-	if (!execmem_cache_free(ptr))
+	if (IS_ENABLED(CONFIG_ARCH_WANTS_MODULES_TEXT_IN_LINEAR_MAP) &&
+	    !is_vmalloc_addr(ptr))
+		kfree(ptr);
+	else if (!execmem_cache_free(ptr))
 		vfree(ptr);
 }
 

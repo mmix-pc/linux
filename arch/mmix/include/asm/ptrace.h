@@ -27,6 +27,7 @@ struct pt_regs *task_pt_regs(struct task_struct *task);
 
 #define user_mode(regs) ((long)(regs)->pc >= 0)
 #define instruction_pointer(regs) ((regs)->pc)
+#define profile_pc(regs) instruction_pointer(regs)
 #define instruction_pointer_set(regs, value) ((regs)->pc = (value))
 #define user_stack_pointer(ctx) ((ctx)->regs[254])
 #define kernel_stack_pointer(ctx) ((ctx)->regs[254])

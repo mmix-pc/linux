@@ -322,11 +322,20 @@ static const struct vm_operations_struct mmap_mem_ops = {
 #endif
 };
 
+/* -EOPNOTSUPP selects the normal PFN mapping. */
+#ifndef arch_devmem_mmap_prepare
+static inline int arch_devmem_mmap_prepare(struct vm_area_desc *desc)
+{
+	return -EOPNOTSUPP;
+}
+#endif
+
 static int mmap_mem_prepare(struct vm_area_desc *desc)
 {
 	struct file *file = desc->file;
 	const size_t size = vma_desc_size(desc);
 	const phys_addr_t offset = (phys_addr_t)desc->pgoff << PAGE_SHIFT;
+	int ret;
 
 	/* Does it even fit in phys_addr_t? */
 	if (offset >> PAGE_SHIFT != desc->pgoff)
@@ -352,6 +361,10 @@ static int mmap_mem_prepare(struct vm_area_desc *desc)
 	desc->page_prot = phys_mem_access_prot(file, desc->pgoff,
 					       size,
 					       desc->page_prot);
+
+	ret = arch_devmem_mmap_prepare(desc);
+	if (ret != -EOPNOTSUPP)
+		return ret;
 
 	desc->vm_ops = &mmap_mem_ops;
 

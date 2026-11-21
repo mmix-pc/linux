@@ -16,6 +16,7 @@ obj-$(CONFIG_MMIX_BOOT_TEST) += user_entry_test.o user_entry_test_context.o
 obj-$(CONFIG_MMIX_BOOT_TEST) += user_fault_test.o
 obj-y += syscall.o signal.o
 obj-$(CONFIG_MMIX_BOOT_TEST) += syscall_test.o syscall_test_context.o
+obj-$(CONFIG_MODULES) += module.o
 obj-y += exec.o
 obj-$(CONFIG_MMIX_BOOT_TEST) += exec_test.o exec_test_image.o
 ifeq ($(CONFIG_MMIX_BOOT_TEST),y)

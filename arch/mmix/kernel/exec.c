@@ -11,16 +11,30 @@
 
 int mmix_elf_check(const struct elf64_hdr *hdr)
 {
+	switch (hdr->e_type) {
+	case ET_REL:
+		if (hdr->e_entry)
+			return 0;
+		break;
+	case ET_EXEC:
+		if (hdr->e_entry < PAGE_SIZE)
+			return 0;
+		fallthrough;
+	case ET_DYN:
+		if (hdr->e_entry >= TASK_SIZE)
+			return 0;
+		break;
+	default:
+		return 0;
+	}
+
 	return hdr->e_machine == EM_MMIX &&
-	       (hdr->e_type == ET_EXEC || hdr->e_type == ET_DYN) &&
 	       hdr->e_version == EV_CURRENT && hdr->e_ehsize == sizeof(*hdr) &&
 	       hdr->e_ident[EI_VERSION] == EV_CURRENT && hdr->e_ident[EI_CLASS] == ELFCLASS64 &&
 	       hdr->e_ident[EI_DATA] == ELFDATA2MSB &&
 	       (hdr->e_ident[EI_OSABI] == ELFOSABI_NONE ||
 		hdr->e_ident[EI_OSABI] == ELFOSABI_LINUX) &&
-	       !hdr->e_flags &&
-	       (hdr->e_type == ET_DYN || hdr->e_entry >= PAGE_SIZE) &&
-	       hdr->e_entry < TASK_SIZE;
+	       !hdr->e_flags;
 }
 
 int arch_elf_pt_proc(void *ehdr, void *phdr, struct file *file, bool is_interp,

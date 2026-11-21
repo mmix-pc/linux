@@ -7,6 +7,9 @@ config MMIX
 	select ARCH_HAS_DMA_OPS
 	select ARCH_HAS_SETUP_DMA_OPS
 	select ARCH_KEEP_MEMBLOCK
+	select ARCH_WANTS_MODULES_DATA_IN_VMALLOC if MODULES
+	# Privileged execution requires a negative PC on MMIX.
+	select ARCH_WANTS_MODULES_TEXT_IN_LINEAR_MAP if MODULES
 	select ARCH_WANT_FRAME_POINTERS
 	select ARCH_USE_QUEUED_RWLOCKS
 	select CPU_BIG_ENDIAN
@@ -24,6 +27,7 @@ config MMIX
 	select IRQCHIP
 	select IRQ_DOMAIN
 	select LOCK_MM_AND_FIND_VMA
+	select MODULES_USE_ELF_RELA
 	select OF
 	select OF_EARLY_FLATTREE
 	select SPARSE_IRQ

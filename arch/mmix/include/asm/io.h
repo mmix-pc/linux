@@ -34,5 +34,11 @@ static inline void iounmap(volatile void __iomem *addr)
 }
 #define iounmap iounmap
 
+#ifdef CONFIG_DEVMEM
+struct vm_area_desc;
+int mmix_devmem_mmap_prepare(struct vm_area_desc *desc);
+#define arch_devmem_mmap_prepare mmix_devmem_mmap_prepare
+#endif
+
 #include <asm-generic/io.h>
 #endif

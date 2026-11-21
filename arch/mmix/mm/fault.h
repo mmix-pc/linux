@@ -4,6 +4,12 @@
 
 #include <asm/ptrace.h>
 
+struct vm_area_struct;
+#ifdef CONFIG_DEVMEM
+extern const struct vm_operations_struct mmix_devmem_ops;
+int mmix_devmem_load(struct vm_area_struct *vma, struct pt_regs *regs);
+#endif
+
 struct mmix_fault_info {
 	unsigned long address;
 	int code;

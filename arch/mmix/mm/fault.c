@@ -173,6 +173,15 @@ retry:
 		mmap_read_unlock(mm);
 		goto out;
 	}
+#ifdef CONFIG_DEVMEM
+	if (vma->vm_ops == &mmix_devmem_ops) {
+		info->code = BUS_ADRERR;
+		signal = mmix_devmem_load(vma, regs);
+		mmap_read_unlock(mm);
+		local_irq_disable();
+		return signal;
+	}
+#endif
 	fault = handle_mm_fault(vma, address, flags, regs);
 	if ((fault & VM_FAULT_RETRY) && fatal_signal_pending(current)) {
 		signal = SIGKILL;

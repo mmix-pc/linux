@@ -6,6 +6,7 @@
 #include <linux/irq.h>
 #include <linux/irqchip.h>
 #include <linux/irqdomain.h>
+#include <linux/syscore_ops.h>
 #include <linux/of_address.h>
 #include <asm/io.h>
 #include <asm/boot.h>
@@ -134,6 +135,25 @@ static void mmix_irq_eoi(struct irq_data *data)
 	WARN_ON_ONCE(mmix_irq_complete(data->hwirq));
 }
 
+#ifdef CONFIG_HIBERNATION
+static void mmix_intc_resume(void *unused)
+{
+	unsigned int i;
+
+	/* The resume kernel may have enabled a different set of sources. */
+	for (i = 0; i < MMIX_INTC_WORDS; i++)
+		iowrite64be(intc_enabled[i], intc_context[0] + i * 8);
+}
+
+static const struct syscore_ops mmix_intc_syscore_ops = {
+	.resume = mmix_intc_resume,
+};
+
+static struct syscore mmix_intc_syscore = {
+	.ops = &mmix_intc_syscore_ops,
+};
+#endif
+
 static struct irq_chip mmix_irq_chip = {
 	.name = "MMIX virt",
 	.irq_mask = mmix_irq_mask,
@@ -219,6 +239,10 @@ static int __init mmix_intc_init(struct device_node *node,
 					      &mmix_irq_ops, NULL);
 	if (!intc_domain)
 		return -ENOMEM;
+#ifdef CONFIG_HIBERNATION
+	if (contexts == 1)
+		register_syscore(&mmix_intc_syscore);
+#endif
 	set_handle_irq(mmix_handle_irq);
 	return 0;
 }

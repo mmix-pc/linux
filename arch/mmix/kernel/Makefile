@@ -38,3 +38,4 @@ obj-$(CONFIG_MMIX_USER_TEST) += user_test.o
 obj-$(CONFIG_MMIX_BOOT_TEST) += signal_test.o signal_test_context.o
 obj-$(CONFIG_MMIX_BOOT_TEST) += rstack_jump_test.o rstack_jump_test_context.o
 obj-$(CONFIG_MMIX_BOOT_TEST) += vfork_test.o
+obj-$(CONFIG_HIBERNATION) += hibernate.o hibernate_entry.o

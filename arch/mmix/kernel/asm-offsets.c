@@ -3,6 +3,7 @@
 #include <linux/kbuild.h>
 #include <linux/stddef.h>
 #include <linux/sched.h>
+#include <linux/suspend.h>
 #include <asm/ptrace.h>
 #include <asm/processor.h>
 #include <asm/thread_info.h>
@@ -16,6 +17,11 @@
 
 int main(void)
 {
+#ifdef CONFIG_HIBERNATION
+	OFFSET(PBE_SOURCE, pbe, address);
+	OFFSET(PBE_DEST, pbe, orig_address);
+	OFFSET(PBE_NEXT, pbe, next);
+#endif
 	DEFINE(SECONDARY_SIZE, sizeof(struct mmix_secondary_boot));
 #define SECONDARY_OFFSET(name, member) \
 	DEFINE(SECONDARY_##name, offsetof(struct mmix_secondary_boot, member))

@@ -76,6 +76,14 @@ config NR_CPUS
 
 source "kernel/Kconfig.hz"
 
+config HOTPLUG_CPU
+	bool
+
+config ARCH_HIBERNATION_POSSIBLE
+	def_bool y
+
+source "kernel/power/Kconfig"
+
 config MMIX_THREAD_ENTRY
 	bool "MMIX native thread entry"
 	depends on VMAP_STACK && PREEMPTION

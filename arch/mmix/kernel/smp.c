@@ -3,6 +3,10 @@
 #include <linux/completion.h>
 #include <linux/sched.h>
 #include <linux/mm.h>
+#include <linux/irq.h>
+#include <linux/iopoll.h>
+#include <linux/suspend.h>
+#include "process.h"
 #include <asm/tlbflush.h>
 #include <linux/init_task.h>
 #include <linux/smp.h>
@@ -14,6 +18,9 @@
 #include "time.h"
 
 static unsigned long secondary_launch[CONFIG_NR_CPUS];
+static unsigned long restart_slot[CONFIG_NR_CPUS];
+static unsigned long parked[CONFIG_NR_CPUS];
+static unsigned long park_frame[CONFIG_NR_CPUS];
 static DECLARE_COMPLETION(secondary_running);
 
 /* Bootstrap storage stays owned even if a CPU fails to acknowledge startup. */
@@ -43,9 +50,9 @@ void __noreturn mmix_secondary_park(void)
 		     : "=r" (boot->r_o), "=r" (boot->r_s), "=r" (boot->sp),
 		       "=r" (boot->r_t), "=r" (boot->r_tt), "=r" (boot->r_v),
 		       "=r" (boot->r_c) : : "memory");
-	/* Publish every observation before the boot CPU accepts this handshake. */
-	smp_store_release(&boot->status, MMIX_SECONDARY_PARKED);
 	mmix_ipi_cpu_start();
+	/* Publish both the bootstrap observations and IPI readiness. */
+	smp_store_release(&boot->status, MMIX_SECONDARY_PARKED);
 	/* Acquire each stop request before leaving permanent bootstrap storage. */
 	while (!smp_load_acquire(&mmix_secondary_abort)) {
 		/* Acquire the idle task's complete kernel context before leaving parking. */
@@ -133,6 +140,7 @@ void __noreturn mmix_secondary_main(void)
 	notify_cpu_starting(cpu);
 	mmix_timer_cpu_start();
 	local_flush_tlb_all();
+	mmix_ipi_cpu_online();
 	mmix_ipi_flush_poll();
 	set_cpu_online(cpu, true);
 	complete(&secondary_running);
@@ -142,19 +150,75 @@ void __noreturn mmix_secondary_main(void)
 
 int __cpu_up(unsigned int cpu, struct task_struct *idle)
 {
-	if (cpu >= CONFIG_NR_CPUS || !cpu_present(cpu) ||
-	    !mmix_ipi_ready(cpu) || cpu_online(cpu))
+	int err;
+
+	if (cpu >= CONFIG_NR_CPUS || !cpu_present(cpu) || cpu_online(cpu))
 		return -EINVAL;
 	reinit_completion(&secondary_running);
-	/* The generic idle thread owns its guarded stack and scheduler backing. */
-	smp_store_release(&secondary_launch[cpu], idle->thread.save);
-	mmix_ipi_kick(BIT(cpu));
+	if (IS_ENABLED(CONFIG_HOTPLUG_CPU) && smp_load_acquire(&parked[cpu])) {
+		/* The idle thread survives hotplug; its initial SAVE frame does not. */
+		err = mmix_prepare_thread(idle, (void *)idle->thread.function,
+					  (void *)idle->thread.argument);
+		if (err)
+			return err;
+		smp_store_release(&restart_slot[cpu], idle->thread.save);
+	} else {
+		if (!mmix_ipi_ready(cpu))
+			return -EINVAL;
+		smp_store_release(&secondary_launch[cpu], idle->thread.save);
+		mmix_ipi_kick(BIT(cpu));
+	}
 	if (!wait_for_completion_timeout(&secondary_running, msecs_to_jiffies(5000))) {
 		mmix_smp_stop();
 		panic("MMIX: CPU %u online startup timed out", cpu);
 	}
 	return 0;
 }
+
+#ifdef CONFIG_HOTPLUG_CPU
+bool arch_cpu_is_hotpluggable(int cpu)
+{
+	return cpu != 0;
+}
+
+int __cpu_disable(void)
+{
+	unsigned int cpu = mmix_cpu_id();
+
+	if (!cpu)
+		return -EBUSY;
+	set_cpu_online(cpu, false);
+	irq_migrate_all_off_this_cpu();
+	mmix_ipi_flush_poll();
+	return 0;
+}
+
+void __noreturn arch_cpu_idle_dead(void)
+{
+	unsigned int cpu = mmix_cpu_id();
+
+	mmix_ipi_cpu_retire();
+	mmix_wait_park(&restart_slot[cpu], &park_frame[cpu], &parked[cpu],
+		       &mmix_secondary_boot[cpu].status);
+	unreachable();
+}
+
+static int wait_parked(unsigned int cpu)
+{
+	unsigned long state;
+
+	return read_poll_timeout_atomic(smp_load_acquire, state, state,
+					1, 5000000, false, &parked[cpu]);
+}
+
+void __cpu_die(unsigned int cpu)
+{
+	if (wait_parked(cpu))
+		panic("MMIX: CPU%u failed to park", cpu);
+	clear_tasks_mm_cpumask(cpu);
+	cpumask_clear_cpu(cpu, mm_cpumask(&init_mm));
+}
+#endif
 
 void __init smp_cpus_done(unsigned int max_cpus)
 {

@@ -20,6 +20,7 @@ struct mmix_ipi_work {
 
 void __init mmix_ipi_init(void);
 void mmix_ipi_cpu_start(void);
+void mmix_ipi_cpu_online(void);
 void mmix_ipi_cpu_retire(void);
 void mmix_ipi_interrupt(void);
 void mmix_ipi_send_stop(unsigned int cpu);

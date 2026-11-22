@@ -228,6 +228,11 @@ void mmix_ipi_cpu_start(void)
 	arch_local_irq_restore(MMIX_KERNEL_FAULT_MASK | MMIX_IRQ_IPI);
 }
 
+void mmix_ipi_cpu_online(void)
+{
+	smp_store_release(&ipi_state[mmix_cpu_id()].ready, 1);
+}
+
 void mmix_ipi_cpu_retire(void)
 {
 	struct mmix_ipi_state *state = &ipi_state[mmix_cpu_id()];

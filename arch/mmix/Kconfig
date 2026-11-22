@@ -77,7 +77,8 @@ config NR_CPUS
 source "kernel/Kconfig.hz"
 
 config HOTPLUG_CPU
-	bool
+	bool "CPU hotplug"
+	select GENERIC_IRQ_MIGRATION
 
 config ARCH_HIBERNATION_POSSIBLE
 	def_bool y

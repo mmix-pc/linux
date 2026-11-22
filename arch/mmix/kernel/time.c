@@ -266,7 +266,7 @@ void __init time_init(void)
 		timer->cpu = cpu;
 		timer->event.cpumask = cpumask_of(cpu);
 		timer->event.irq = irq;
-		err = request_irq(irq, mmix_timer_interrupt, IRQF_TIMER | IRQF_NOBALANCING,
+		err = request_irq(irq, mmix_timer_interrupt, IRQF_TIMER | IRQF_PERCPU | IRQF_NOBALANCING,
 				  "mmix-virt", timer);
 		if (err)
 			panic("MMIX: timer IRQ registration failed: %d", err);

@@ -100,6 +100,44 @@ mmix_enter_secondary:
 	GETA r255,%geta(mmix_secondary_fault)
 	GO r255,r255,0
 
+#ifdef CONFIG_HOTPLUG_CPU
+.balign 4
+.globl mmix_wait_park
+mmix_wait_park:
+	GETA r243,%geta(mmix_secondary_abort)
+	SAVE r255
+	STOU r255,r232,0
+	PUT rK,0
+	SYNC 5
+	SETL r240,1
+	SYNC 3
+	STOU r240,r233,0
+1:
+	LDOU r244,r243,0
+	BNZ r244,3f
+	LDOU r241,r231,0
+	BZB r241,1b
+	SYNC 3
+	SETL r242,0
+	STOU r242,r233,0
+	SYNC 3
+	STOU r242,r231,0
+	SYNC 5
+	SYNC 7
+	SYNC 6
+	OR r231,r241,0
+	GETA r255,%geta(mmix_enter_secondary)
+	GO r255,r255,0
+
+3:
+	SETL r255,MMIX_SECONDARY_STOPPED
+	SYNC 3
+	STOU r255,r234,0
+4:
+	SWYM 0,0,0
+	JMPB 4b
+#endif
+
 /* QEMU loads this initialized section before starting any CPU. */
 .data
 .balign 64

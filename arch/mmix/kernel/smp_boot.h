@@ -38,6 +38,8 @@ struct mmix_secondary_boot {
 extern struct mmix_secondary_boot mmix_secondary_boot[CONFIG_NR_CPUS];
 extern unsigned long mmix_secondary_abort;
 void mmix_secondary_start(void);
+void mmix_wait_park(unsigned long *slot, unsigned long *frame, unsigned long *parked,
+		    unsigned long *status);
 void mmix_secondary_fault(void);
 void __noreturn mmix_secondary_park(void);
 void __init mmix_smp_discover(void);

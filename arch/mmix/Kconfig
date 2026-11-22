@@ -71,7 +71,7 @@ config SMP
 
 config NR_CPUS
 	int "Maximum number of CPUs"
-	range 1 64
+	range 2 64
 	default 4
 
 source "kernel/Kconfig.hz"

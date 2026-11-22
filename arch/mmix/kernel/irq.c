@@ -138,11 +138,15 @@ static void mmix_irq_eoi(struct irq_data *data)
 #ifdef CONFIG_HIBERNATION
 static void mmix_intc_resume(void *unused)
 {
-	unsigned int i;
+	unsigned int cpu, i;
+	unsigned long source;
 
 	/* The resume kernel may have enabled a different set of sources. */
-	for (i = 0; i < MMIX_INTC_WORDS; i++)
-		iowrite64be(intc_enabled[i], intc_context[0] + i * 8);
+	for (cpu = 0; cpu < intc_cpus; cpu++)
+		for (i = 0; i < MMIX_INTC_WORDS; i++)
+			iowrite64be(0, intc_context[cpu] + i * 8);
+	for_each_set_bit(source, intc_enabled, MMIX_INTC_SOURCES)
+		context_enable(intc_target[source], source, true);
 }
 
 static const struct syscore_ops mmix_intc_syscore_ops = {
@@ -240,8 +244,7 @@ static int __init mmix_intc_init(struct device_node *node,
 	if (!intc_domain)
 		return -ENOMEM;
 #ifdef CONFIG_HIBERNATION
-	if (contexts == 1)
-		register_syscore(&mmix_intc_syscore);
+	register_syscore(&mmix_intc_syscore);
 #endif
 	set_handle_irq(mmix_handle_irq);
 	return 0;

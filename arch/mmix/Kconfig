@@ -83,6 +83,9 @@ config HOTPLUG_CPU
 config ARCH_HIBERNATION_POSSIBLE
 	def_bool y
 
+config ARCH_HIBERNATION_HEADER
+	def_bool HIBERNATION
+
 source "kernel/power/Kconfig"
 
 config MMIX_THREAD_ENTRY

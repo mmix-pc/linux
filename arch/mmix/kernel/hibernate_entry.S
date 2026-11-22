@@ -21,8 +21,8 @@ restore_processor_state:
 	/* On resume these registers must already be live for UNSAVE. */
 	POP 0,0
 
-.globl swsusp_arch_suspend
-swsusp_arch_suspend:
+.globl mmix_save_image
+mmix_save_image:
 	/* SAVE leaves rO above the frame, so snapshot calls cannot reuse it. */
 	SAVE r255
 	GETA r240,%geta(.Lframe)

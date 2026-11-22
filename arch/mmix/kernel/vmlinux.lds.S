@@ -27,6 +27,13 @@ SECTIONS {
 		KEEP(*(.head.text))
 	} :text
 	.text : AT(ADDR(.text) - LOAD_OFFSET) {
+#ifdef CONFIG_HIBERNATION
+		. = ALIGN(PAGE_SIZE);
+		__mmix_park_text = .;
+		*(.mmix.park.text)
+		ASSERT(. - __mmix_park_text <= PAGE_SIZE, "MMIX park code exceeds one page");
+		. = ALIGN(PAGE_SIZE);
+#endif
 		TEXT_TEXT
 		SCHED_TEXT
 		LOCK_TEXT

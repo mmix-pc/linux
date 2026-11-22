@@ -18,8 +18,9 @@
 #include "time.h"
 
 static unsigned long secondary_launch[CONFIG_NR_CPUS];
-static unsigned long restart_slot[CONFIG_NR_CPUS];
-static unsigned long parked[CONFIG_NR_CPUS];
+/* Only these release words remain live while the image overwrites RAM. */
+static unsigned long restart_slot[CONFIG_NR_CPUS] __nosavedata;
+static unsigned long parked[CONFIG_NR_CPUS] __nosavedata;
 static unsigned long park_frame[CONFIG_NR_CPUS];
 static DECLARE_COMPLETION(secondary_running);
 
@@ -58,6 +59,15 @@ void __noreturn mmix_secondary_park(void)
 		/* Acquire the idle task's complete kernel context before leaving parking. */
 		unsigned long seed = smp_load_acquire(&secondary_launch[boot->cpu]);
 
+		if (IS_ENABLED(CONFIG_HIBERNATION) && seed == MMIX_PARK_BOOT_CPU) {
+			if (cmpxchg(&secondary_launch[boot->cpu], seed, 0) == seed) {
+				mmix_ipi_cpu_retire();
+				mmix_wait_park(&restart_slot[boot->cpu], &park_frame[boot->cpu],
+					       &parked[boot->cpu], &boot->status);
+				mmix_ipi_cpu_start();
+			}
+			continue;
+		}
 		if (seed)
 			mmix_enter_secondary(seed);
 		cpu_relax();
@@ -218,6 +228,58 @@ void __cpu_die(unsigned int cpu)
 	clear_tasks_mm_cpumask(cpu);
 	cpumask_clear_cpu(cpu, mm_cpumask(&init_mm));
 }
+#endif
+
+#ifdef CONFIG_HIBERNATION
+/* Saved with the image: these CPUs must return to the boot IPI service. */
+static unsigned long boot_parked;
+static bool park_recovery_failed;
+
+void mmix_thaw_boot_cpus(void)
+{
+	unsigned int cpu;
+
+	for_each_set_bit(cpu, &boot_parked, CONFIG_NR_CPUS) {
+		unsigned long cmd;
+
+		/* A failed rendezvous may still have an unclaimed park request. */
+		if (cmpxchg(&secondary_launch[cpu], MMIX_PARK_BOOT_CPU, 0) ==
+		    MMIX_PARK_BOOT_CPU)
+			continue;
+		smp_store_release(&restart_slot[cpu], MMIX_RETURN_TO_BOOT);
+		if (read_poll_timeout_atomic(smp_load_acquire, cmd,
+					     !cmd && mmix_ipi_ready(cpu),
+					     1, 5000000, false, &restart_slot[cpu])) {
+			park_recovery_failed = true;
+			pr_err("MMIX: CPU%u did not return to its boot stack\n", cpu);
+		}
+	}
+	boot_parked = 0;
+}
+
+int mmix_freeze_boot_cpus(void)
+{
+	unsigned int cpu;
+
+	if (park_recovery_failed || mmix_cpu_id() || num_online_cpus() != 1)
+		return -EBUSY;
+	for (cpu = 1; cpu < swsusp_hardware_signature; cpu++) {
+		if (smp_load_acquire(&parked[cpu]))
+			continue;
+		/* maxcpus may have left this CPU serving IPIs on its boot stack. */
+		if (!mmix_ipi_ready(cpu))
+			goto fail;
+		__set_bit(cpu, &boot_parked);
+		smp_store_release(&secondary_launch[cpu], MMIX_PARK_BOOT_CPU);
+		if (wait_parked(cpu))
+			goto fail;
+	}
+	return 0;
+fail:
+	mmix_thaw_boot_cpus();
+	return -EBUSY;
+}
+
 #endif
 
 void __init smp_cpus_done(unsigned int max_cpus)

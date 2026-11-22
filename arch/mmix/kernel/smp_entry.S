@@ -101,6 +101,10 @@ mmix_enter_secondary:
 	GO r255,r255,0
 
 #ifdef CONFIG_HOTPLUG_CPU
+/* The direct-mapped loop and mailbox must survive image restore. */
+#ifdef CONFIG_HIBERNATION
+.section .mmix.park.text,"ax"
+#endif
 .balign 4
 .globl mmix_wait_park
 mmix_wait_park:
@@ -125,10 +129,16 @@ mmix_wait_park:
 	SYNC 5
 	SYNC 7
 	SYNC 6
+	CMPU r242,r241,MMIX_RETURN_TO_BOOT
+	BZ r242,2f
 	OR r231,r241,0
 	GETA r255,%geta(mmix_enter_secondary)
 	GO r255,r255,0
 
+2:
+	LDOU r255,r232,0
+	UNSAVE r255
+	POP 0,0
 3:
 	SETL r255,MMIX_SECONDARY_STOPPED
 	SYNC 3
@@ -150,6 +160,10 @@ mmix_secondary_boot:
 	.space SECONDARY_SIZE-SECONDARY_CPU-8
 .set cpu_slot,cpu_slot+1
 .endr
+#ifdef CONFIG_HIBERNATION
+.section .data..nosave,"aw"
+.balign 8
+#endif
 .globl mmix_secondary_abort
 mmix_secondary_abort:
 	.quad 0

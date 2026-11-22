@@ -8,6 +8,9 @@
 #define MMIX_SECONDARY_STOPPED	3
 #define MMIX_SECONDARY_FAILED	4
 
+#define MMIX_PARK_BOOT_CPU 1
+#define MMIX_RETURN_TO_BOOT 2
+
 #ifndef __ASSEMBLER__
 #include <asm/cpu_local.h>
 #include <linux/cache.h>
@@ -37,6 +40,8 @@ struct mmix_secondary_boot {
 
 extern struct mmix_secondary_boot mmix_secondary_boot[CONFIG_NR_CPUS];
 extern unsigned long mmix_secondary_abort;
+int mmix_freeze_boot_cpus(void);
+void mmix_thaw_boot_cpus(void);
 void mmix_secondary_start(void);
 void mmix_wait_park(unsigned long *slot, unsigned long *frame, unsigned long *parked,
 		    unsigned long *status);

@@ -107,7 +107,8 @@ typedef long (*syscall_fn)(unsigned long, unsigned long, unsigned long, unsigned
 #define sys_rt_sigreturn sys_ni_syscall
 #define sys_exit sys_ni_syscall
 #define sys_exit_group sys_ni_syscall
-#define __SYSCALL(nr, call)	[nr] = (syscall_fn)call,
+/* Adapt varying syscall prototypes to the common register-argument ABI. */
+#define __SYSCALL(nr, call)	[nr] = (void *)call,
 #define __SYSCALL_WITH_COMPAT(nr, native, compat) __SYSCALL(nr, native)
 #define __SYSCALL_NORETURN(nr, call) __SYSCALL(nr, call)
 static const syscall_fn syscall_table[__NR_syscalls] = {

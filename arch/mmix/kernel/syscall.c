@@ -13,6 +13,7 @@
 #include <asm/spawn.h>
 #include <uapi/asm/rstack.h>
 #include "user_entry.h"
+#include "rstack_context.h"
 #include "signal.h"
 #include "vfork.h"
 
@@ -142,6 +143,13 @@ int mmix_user_syscall(struct mmix_user_entry *entry, void *data)
 		local_irq_disable();
 		return 0;
 	}
+	/* A committed gateway may only finish the staged public continuation. */
+	if (entry->context_gateway &&
+	    (nr != __NR_mmix_rstack_context || args[0] != MMIX_RSTACK_CTX_GATE_DONE)) {
+		entry->fatal_signal = SIGSEGV;
+		local_irq_disable();
+		return -EFAULT;
+	}
 	if (nr == -1UL && trace)
 		result = regs->regs[231];
 	if (nr == __NR_exit || nr == __NR_exit_group) {
@@ -163,7 +171,17 @@ int mmix_user_syscall(struct mmix_user_entry *entry, void *data)
 		local_irq_disable();
 		return error;
 	}
-	if (nr == __NR_mmix_rstack_jump) {
+	if (nr == __NR_mmix_rstack_context) {
+		unsigned long op = args[0];
+
+		result = mmix_rstack_context(entry, op, args[1], args[2], args[3]);
+		if (!result && (op == MMIX_RSTACK_CTX_SWAP || op == MMIX_RSTACK_CTX_TRANSFER ||
+				op == MMIX_RSTACK_CTX_GATE_DONE || op == MMIX_RSTACK_CTX_ACTIVATE ||
+				op == MMIX_RSTACK_CTX_RESUME_LIVE || op == MMIX_RSTACK_CTX_SWAP_GATED)) {
+			local_irq_disable();
+			return 0;
+		}
+	} else if (nr == __NR_mmix_rstack_jump) {
 		result = mmix_signal_jump(entry, args[0]);
 		if (!result || entry->fatal_signal) {
 			local_irq_disable();

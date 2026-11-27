@@ -342,6 +342,47 @@ static bool has_children(struct mm_struct *mm, u64 id)
 	return false;
 }
 
+int mmix_rstack_reserve_peer_id(u64 *id)
+{
+	struct mm_struct *mm = current->mm;
+	struct mmix_rstack_registry *registry = mm->context.rstacks;
+
+	mutex_lock(&registry->lock);
+	mmap_write_lock(mm);
+	*id = registry->next_id;
+	if (*id)
+		registry->next_id++;
+	mmap_write_unlock(mm);
+	mutex_unlock(&registry->lock);
+	return *id ? 0 : -EOVERFLOW;
+}
+
+/* Switch the logical identity of an exclusively owned, suspended peer root. */
+int mmix_rstack_rebind_peer(struct mmix_rstack_owner *owner, unsigned long base, u64 id)
+{
+	struct mm_struct *mm = current->mm;
+	struct mmix_rstack_domain *domain;
+	int err = -EBUSY;
+
+	if (!owner || owner->mm != mm || !id)
+		return -EINVAL;
+	mutex_lock(&mm->context.rstacks->lock);
+	mmap_write_lock(mm);
+	if (owner->count != 1 || find_domain(mm, id))
+		goto out;
+	domain = find_domain(mm, owner->ids[0]);
+	if (!domain || domain->parent || domain->claims != 1 ||
+	    refcount_read(&domain->refs) != 1 || has_children(mm, domain->id) ||
+	    domain->start + PAGE_SIZE != base)
+		goto out;
+	domain->id = owner->ids[0] = id;
+	err = 0;
+out:
+	mmap_write_unlock(mm);
+	mutex_unlock(&mm->context.rstacks->lock);
+	return err;
+}
+
 /* Both registry and mmap write locks are held. Keep protection on failure. */
 static int unmap_domain(struct mm_struct *mm, struct mmix_rstack_domain *domain)
 {
@@ -472,6 +513,7 @@ void mmix_rstack_detach(struct task_struct *task, struct mm_struct *mm)
 
 	if (!owner || owner->mm != mm)
 		return;
+	mmix_contexts_free(task);
 	task->thread.rstack_owner = NULL;
 	/* Failed unmaps retain protected, zero-claim metadata for later collection. */
 	mmix_rstack_owner_free(owner);

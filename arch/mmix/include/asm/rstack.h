@@ -15,6 +15,9 @@ struct mmix_rstack_owner *mmix_rstack_owner_alloc(struct mm_struct *mm, u64 chai
 struct mmix_rstack_owner *mmix_rstack_owner_create(struct mm_struct *mm, u64 *id,
 						   unsigned long *base);
 int mmix_rstack_owner_free(struct mmix_rstack_owner *owner);
+int mmix_rstack_reserve_peer_id(u64 *id);
+int mmix_rstack_rebind_peer(struct mmix_rstack_owner *owner, unsigned long base, u64 id);
+void mmix_contexts_free(struct task_struct *task);
 void mmix_rstack_detach(struct task_struct *task, struct mm_struct *mm);
 
 int mmix_rstack_session_get(struct mm_struct *mm);

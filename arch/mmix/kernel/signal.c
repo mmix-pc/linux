@@ -22,6 +22,7 @@ struct mmix_signal_activation {
 	struct pt_regs regs;
 	stack_t altstack;
 	unsigned long frame;
+	struct mmix_context_bounds bounds;
 	u64 chain, handler_chain;
 };
 
@@ -124,6 +125,7 @@ static int setup_frame(struct mmix_user_entry *entry, struct ksignal *ksig,
 	unsigned long sp = state->regs.regs[254], address, base, zero = 0;
 	unsigned long restorer = (unsigned long)ksig->ka.sa.sa_restorer;
 	bool alternate = on_sig_stack(sp);
+	struct mmix_context_bounds bounds = current->thread.context_bounds;
 	int error = -EFAULT;
 
 	if (!(ksig->ka.sa.sa_flags & SA_RESTORER) || !user_pc(restorer) ||
@@ -143,6 +145,17 @@ static int setup_frame(struct mmix_user_entry *entry, struct ksignal *ksig,
 	if (alternate && (address < current->sas_ss_sp ||
 			  sp - current->sas_ss_sp > current->sas_ss_size))
 		return -EFAULT;
+	if (bounds.high) {
+		if (alternate) {
+			bounds.low = current->sas_ss_sp;
+			bounds.high = bounds.low + current->sas_ss_size;
+		} else if (current->thread.signals) {
+			/* Nested delivery can continue on an autodisarmed altstack. */
+			bounds = current->thread.signals->bounds;
+		}
+		if (address < bounds.low || sp > bounds.high)
+			return -EFAULT;
+	}
 	activation = alloc_activation();
 	frame = kvzalloc_obj(*frame);
 	if (!activation || !frame) {
@@ -158,6 +171,7 @@ static int setup_frame(struct mmix_user_entry *entry, struct ksignal *ksig,
 	}
 	activation->regs = entry->regs;
 	activation->frame = address;
+	activation->bounds = bounds;
 	activation->altstack.ss_sp = (void __user *)current->sas_ss_sp;
 	activation->altstack.ss_size = current->sas_ss_size;
 	activation->altstack.ss_flags = current->sas_ss_flags;
@@ -278,6 +292,10 @@ int mmix_signal_pending(struct mmix_user_entry *entry, bool materialized)
 		restore_saved_sigmask();
 		/* Restart preparation may have changed the private return image. */
 		return restarted;
+	}
+	if (entry->context_gateway) {
+		entry->fatal_signal = ksig.sig;
+		return -EFAULT;
 	}
 	error = setup_frame(entry, &ksig, materialized);
 	if (error < 0)

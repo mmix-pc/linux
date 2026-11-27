@@ -278,6 +278,7 @@ int copy_thread(struct task_struct *task, const struct kernel_clone_args *args)
 			}
 		}
 		if (!user_thread) {
+			task->thread.context_bounds = current->thread.context_bounds;
 			err = mmix_signal_dup(task);
 			if (err)
 				goto fail;

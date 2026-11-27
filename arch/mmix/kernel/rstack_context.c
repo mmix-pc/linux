@@ -5,6 +5,7 @@
 #include <linux/random.h>
 #include <linux/pagemap.h>
 #include <linux/siphash.h>
+#include <linux/seq_file.h>
 #include <linux/sched/signal.h>
 #include <linux/slab.h>
 #include <linux/uaccess.h>
@@ -234,6 +235,27 @@ struct context_pages {
 	unsigned long count, offset;
 };
 
+static atomic_long_t context_page_count = ATOMIC_LONG_INIT(0);
+static atomic_long_t context_buffer_count = ATOMIC_LONG_INIT(0);
+
+#ifdef CONFIG_MMIX_USER_TEST
+int mmix_context_stats_show(struct seq_file *seq, void *unused)
+{
+	struct mmix_saved_context *c;
+	unsigned int records = 0;
+
+	/* Records belong to the reader's thread; resource totals are system-wide. */
+	for (c = current->thread.contexts; c; c = c->next)
+		records++;
+	seq_printf(seq, "thread_records %u\n", records);
+	seq_printf(seq, "pinned_pages %ld\n", atomic_long_read(&context_page_count));
+	seq_printf(seq, "staging_buffers %ld\n", atomic_long_read(&context_buffer_count));
+	seq_printf(seq, "owners_live %ld\n", mmix_rstack_owners_live());
+	seq_printf(seq, "user_states_live %ld\n", mmix_user_rstack_live());
+	return 0;
+}
+#endif
+
 static int pin_context_pages(struct context_pages *span, unsigned long addr, size_t size, bool write)
 {
 	unsigned long needed;
@@ -249,15 +271,21 @@ static int pin_context_pages(struct context_pages *span, unsigned long addr, siz
 	if (!span->pages)
 		return -ENOMEM;
 	n = pin_user_pages_fast(addr & PAGE_MASK, needed, write ? FOLL_WRITE : 0, span->pages);
-	if (n > 0)
+	if (n > 0) {
 		span->count = n;
+		if (IS_ENABLED(CONFIG_MMIX_USER_TEST))
+			atomic_long_add(n, &context_page_count);
+	}
 	return n == needed ? 0 : (n < 0 ? n : -EFAULT);
 }
 
 static void drop_context_pages(struct context_pages *span, bool dirty)
 {
-	if (span->count)
+	if (span->count) {
 		unpin_user_pages_dirty_lock(span->pages, span->count, dirty);
+		if (IS_ENABLED(CONFIG_MMIX_USER_TEST))
+			atomic_long_sub(span->count, &context_page_count);
+	}
 	kvfree(span->pages);
 }
 
@@ -644,6 +672,8 @@ static long direct_transfer(struct mmix_user_entry *entry, unsigned long address
 	buffer = kvzalloc(total + sizeof(*in) + target, GFP_KERNEL_ACCOUNT);
 	if (!buffer)
 		return -ENOMEM;
+	if (IS_ENABLED(CONFIG_MMIX_USER_TEST))
+		atomic_long_inc(&context_buffer_count);
 	out = buffer;
 	in = buffer + total;
 	err = stage_image(&q, in, anchor);
@@ -703,6 +733,8 @@ done:
 	drop_context_pages(&publication, !err);
 	mmix_user_rstack_free(&staged);
 	kvfree(buffer);
+	if (IS_ENABLED(CONFIG_MMIX_USER_TEST))
+		atomic_long_dec(&context_buffer_count);
 	return err;
 }
 

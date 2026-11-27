@@ -10,6 +10,7 @@
 #include <asm/spawn.h>
 #include "signal.h"
 #include "process.h"
+#include "rstack_context.h"
 #include "user_rstack.h"
 #include "user_entry.h"
 #include "vfork.h"
@@ -22,6 +23,7 @@ static int rstack_stats_show(struct seq_file *seq, void *unused)
 	return 0;
 }
 DEFINE_SHOW_ATTRIBUTE(rstack_stats);
+DEFINE_SHOW_ATTRIBUTE(mmix_context_stats);
 
 static unsigned long workqueue_stacks_live(void)
 {
@@ -127,6 +129,11 @@ static int __init user_test_init(void)
 	if (IS_ERR(dir))
 		return PTR_ERR(dir);
 	file = debugfs_create_file("rstack_stats", 0400, dir, NULL, &rstack_stats_fops);
+	if (IS_ERR(file)) {
+		debugfs_remove(dir);
+		return PTR_ERR(file);
+	}
+	file = debugfs_create_file("context_stats", 0400, dir, NULL, &mmix_context_stats_fops);
 	if (IS_ERR(file)) {
 		debugfs_remove(dir);
 		return PTR_ERR(file);

@@ -90,12 +90,6 @@ SYSCALL_DEFINE5(clone, unsigned long, flags, unsigned long, stack,
 	/* Extended flags belong to clone3, not this legacy entry. */
 	if (flags >> 32)
 		return -EOPNOTSUPP;
-	if ((args.flags & (CLONE_VM | CLONE_VFORK | CLONE_THREAD)) ==
-	    (CLONE_VM | CLONE_VFORK)) {
-		if (stack)
-			return -EOPNOTSUPP;
-		return mmix_vfork_clone(&args);
-	}
 	return kernel_clone(&args);
 }
 
@@ -198,6 +192,7 @@ int mmix_user_syscall(struct mmix_user_entry *entry, void *data)
 		function = syscall_table[array_index_nospec(nr, ARRAY_SIZE(syscall_table))];
 		result = function(args[0], args[1], args[2], args[3], args[4], args[5]);
 	}
+	mmix_vfork_complete(result);
 	local_irq_disable();
 	if (entry->fatal_signal)
 		return -EFAULT;

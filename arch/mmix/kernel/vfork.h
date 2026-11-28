@@ -5,6 +5,8 @@
 struct kernel_clone_args;
 struct task_struct;
 
+int mmix_vfork_prepare(void);
+void mmix_vfork_complete(long result);
 long mmix_vfork_clone(struct kernel_clone_args *args);
 int mmix_vfork_attach(struct task_struct *task);
 

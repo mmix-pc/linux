@@ -185,8 +185,7 @@ int copy_thread(struct task_struct *task, const struct kernel_clone_args *args)
 		} else {
 			if (args->stack)
 				return -EOPNOTSUPP;
-			if ((args->flags & CLONE_VM) &&
-			    (!(args->flags & CLONE_VFORK) || !current->thread.vfork_prepare))
+			if ((args->flags & CLONE_VM) && !(args->flags & CLONE_VFORK))
 				return -EOPNOTSUPP;
 		}
 	}
@@ -235,6 +234,13 @@ int copy_thread(struct task_struct *task, const struct kernel_clone_args *args)
 	if (!args->fn) {
 		struct mmix_user_state *state;
 
+		/* Generic clone has validated flags before this point. */
+		if (!user_thread && (args->flags & CLONE_VM) &&
+		    !current->thread.vfork_prepare) {
+			err = mmix_vfork_prepare();
+			if (err)
+				goto fail;
+		}
 		task->thread.user_state = mmix_user_rstack_dup(current->thread.user_state);
 		if (!task->thread.user_state) {
 			err = -ENOMEM;

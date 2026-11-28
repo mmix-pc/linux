@@ -194,12 +194,11 @@ static int restore_prefixes(struct mmix_vfork *session)
 	return 0;
 }
 
-long mmix_vfork_clone(struct kernel_clone_args *args)
+int mmix_vfork_prepare(void)
 {
 	struct mmix_vfork *session, *ancestor = current->thread.vfork_child;
 	struct mm_struct *mm = current->mm;
-	long result;
-	int error;
+	int result, error;
 
 	if (!current->thread.user_state || !current->thread.rstack_owner ||
 	    current->thread.vfork_prepare)
@@ -235,7 +234,19 @@ long mmix_vfork_clone(struct kernel_clone_args *args)
 	refcount_inc(&session->refs);
 	atomic_inc(&session->users);
 	current->thread.vfork_prepare = session;
-	result = kernel_clone(args);
+	return 0;
+out:
+	vfork_put(session);
+	return result;
+}
+
+void mmix_vfork_complete(long result)
+{
+	struct mmix_vfork *session = current->thread.vfork_prepare;
+	int error;
+
+	if (!session)
+		return;
 	current->thread.vfork_prepare = NULL;
 	vfork_leave(session);
 	if (result > 0 && !fatal_signal_pending(current)) {
@@ -245,7 +256,16 @@ long mmix_vfork_clone(struct kernel_clone_args *args)
 			/* Leave through user entry cleanup, without publishing a result. */
 			current->thread.user_entry->fatal_signal = SIGSEGV;
 	}
-out:
 	vfork_put(session);
+}
+
+long mmix_vfork_clone(struct kernel_clone_args *args)
+{
+	long result = mmix_vfork_prepare();
+
+	if (result)
+		return result;
+	result = kernel_clone(args);
+	mmix_vfork_complete(result);
 	return result;
 }

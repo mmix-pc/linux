@@ -226,7 +226,7 @@ static void numbers_and_errors(struct kunit *test)
 #ifndef CONFIG_NET
 				    __NR_socket,
 #endif
-				    __NR_clone3 };
+	};
 	struct pt_regs *regs = kunit_kzalloc(test, sizeof(*regs), GFP_KERNEL);
 	long results[] = { -1, -4095, -4096, 0, 4096 };
 	unsigned int i;
@@ -234,9 +234,11 @@ static void numbers_and_errors(struct kunit *test)
 	KUNIT_ASSERT_NOT_NULL(test, regs);
 	for (i = 0; i < ARRAY_SIZE(invalid); i++)
 		KUNIT_EXPECT_EQ(test, call_user(t, invalid[i], 0, 0, 0, 0, 0, 0), -ENOSYS);
+	KUNIT_EXPECT_EQ(test, call_user(t, __NR_clone3, 0, 0, 0, 0, 0, 0), -EINVAL);
 	KUNIT_EXPECT_EQ(test, call_user(t, __NR_clone, CLONE_SIGHAND, 0, 0, 0, 0, 0), -EINVAL);
 	KUNIT_EXPECT_EQ(test, call_user(t, __NR_clone, SIGCHLD | CLONE_VM, 0, 0, 0, 0, 0),
 			-EOPNOTSUPP);
+	/* This KUnit task has no forkable thread.user_state. */
 	KUNIT_EXPECT_EQ(test,
 			call_user(t, __NR_clone, SIGCHLD | CLONE_VM | CLONE_VFORK,
 				  DATA, 0, 0, 0, 0), -EOPNOTSUPP);

@@ -165,7 +165,7 @@ static int user_child(void *unused)
 int copy_thread(struct task_struct *task, const struct kernel_clone_args *args)
 {
 	struct mmix_rstack *stack;
-	bool user_thread = !args->fn && (args->flags & CLONE_THREAD);
+	bool fresh_stack = !args->fn && args->stack;
 	unsigned long base;
 	unsigned int i;
 	int err = -ENOMEM;
@@ -174,17 +174,16 @@ int copy_thread(struct task_struct *task, const struct kernel_clone_args *args)
 	if (!args->fn) {
 		if (current->thread.spawn_event)
 			return -EOPNOTSUPP;
-		if (!current->thread.user_state || args->stack_size)
+		if (!current->thread.user_state)
 			return -EOPNOTSUPP;
-		if (user_thread) {
+		if (fresh_stack) {
 			if (!IS_ENABLED(CONFIG_MMIX_THREAD_ENTRY))
 				return -EOPNOTSUPP;
-			if (!args->stack || (args->stack & 7) ||
-			    args->stack >= TASK_SIZE || task->mm != current->mm)
+			if ((args->stack & 7) || args->stack > TASK_SIZE)
 				return -EINVAL;
 		} else {
-			if (args->stack)
-				return -EOPNOTSUPP;
+			if (args->flags & CLONE_THREAD)
+				return -EINVAL;
 			if ((args->flags & CLONE_VM) && !(args->flags & CLONE_VFORK))
 				return -EOPNOTSUPP;
 		}
@@ -234,8 +233,8 @@ int copy_thread(struct task_struct *task, const struct kernel_clone_args *args)
 	if (!args->fn) {
 		struct mmix_user_state *state;
 
-		/* Generic clone has validated flags before this point. */
-		if (!user_thread && (args->flags & CLONE_VM) &&
+		/* Generic clone and clone3 have validated flags before this point. */
+		if (!fresh_stack && (args->flags & CLONE_VM) &&
 		    !current->thread.vfork_prepare) {
 			err = mmix_vfork_prepare();
 			if (err)
@@ -248,12 +247,14 @@ int copy_thread(struct task_struct *task, const struct kernel_clone_args *args)
 		}
 		state = mmix_user_rstack_state(task->thread.user_state);
 		state->regs.regs[231] = 0;
-		if (user_thread) {
+		if (fresh_stack) {
 			unsigned long root;
 
-			task->thread.rstack_owner =
+			task->thread.rstack_owner = task->mm == current->mm ?
 				mmix_rstack_owner_create(task->mm, &task->thread.rstack_chain,
-							 &root);
+							 &root) :
+				mmix_rstack_owner_fork_root(task->mm,
+					&task->thread.rstack_chain, &root);
 			if (IS_ERR(task->thread.rstack_owner)) {
 				err = PTR_ERR(task->thread.rstack_owner);
 				task->thread.rstack_owner = NULL;
@@ -274,7 +275,7 @@ int copy_thread(struct task_struct *task, const struct kernel_clone_args *args)
 		}
 		if (args->flags & CLONE_SETTLS)
 			state->regs.regs[230] = args->tls;
-		if (!user_thread && task->thread.rstack_chain) {
+		if (!fresh_stack && task->thread.rstack_chain) {
 			task->thread.rstack_owner =
 				mmix_rstack_owner_alloc(task->mm, task->thread.rstack_chain);
 			if (IS_ERR(task->thread.rstack_owner)) {
@@ -283,13 +284,13 @@ int copy_thread(struct task_struct *task, const struct kernel_clone_args *args)
 				goto fail;
 			}
 		}
-		if (!user_thread) {
+		if (!fresh_stack) {
 			task->thread.context_bounds = current->thread.context_bounds;
 			err = mmix_signal_dup(task);
 			if (err)
 				goto fail;
 		}
-		if (!user_thread && (args->flags & CLONE_VM)) {
+		if (!fresh_stack && (args->flags & CLONE_VM)) {
 			err = mmix_vfork_attach(task);
 			if (err)
 				goto fail;

@@ -481,6 +481,44 @@ fail:
 	return ERR_PTR(error);
 }
 
+/* Reuse the private copied root, retiring inherited continuation authority. */
+struct mmix_rstack_owner *mmix_rstack_owner_fork_root(struct mm_struct *mm,
+						     u64 *id, unsigned long *base)
+{
+	struct mmix_rstack_domain *root, *domain, *next;
+	struct mmix_rstack_owner *owner;
+
+	if (mm == current->mm)
+		return ERR_PTR(-EINVAL);
+	/* The child mm is still unpublished and its copied domains have no owners. */
+	mutex_lock(&mm->context.rstacks->lock);
+	root = find_domain(mm, current->thread.rstack_chain);
+	while (root && root->parent)
+		root = find_domain(mm, root->parent);
+	mutex_unlock(&mm->context.rstacks->lock);
+	if (!root)
+		return ERR_PTR(-EINVAL);
+	owner = mmix_rstack_owner_alloc(mm, root->id);
+	if (IS_ERR(owner))
+		return owner;
+	mutex_lock(&mm->context.rstacks->lock);
+	mmap_write_lock(mm);
+	list_for_each_entry_safe(domain, next, &mm->context.rstacks->domains, list) {
+		if (domain == root)
+			continue;
+		mark_domain(mm, domain, false);
+		list_del(&domain->list);
+		mm->context.rstacks->count--;
+		account_domain(-1);
+		kfree(domain);
+	}
+	*id = root->id;
+	*base = root->start + PAGE_SIZE;
+	mmap_write_unlock(mm);
+	mutex_unlock(&mm->context.rstacks->lock);
+	return owner;
+}
+
 int mmix_rstack_owner_free(struct mmix_rstack_owner *owner)
 {
 	struct mm_struct *mm;

@@ -97,7 +97,6 @@ typedef long (*syscall_fn)(unsigned long, unsigned long, unsigned long, unsigned
 			   unsigned long, unsigned long);
 
 /* Exit is handled before table dispatch so entry storage can be released. */
-#define sys_clone3 sys_ni_syscall
 #define sys_rt_sigreturn sys_ni_syscall
 #define sys_exit sys_ni_syscall
 #define sys_exit_group sys_ni_syscall

@@ -14,6 +14,8 @@ struct mmix_rstack_owner *mmix_rstack_owner_alloc(struct mm_struct *mm, u64 chai
 /* Independent root; caller holds mm_users and either transfers or frees owner. */
 struct mmix_rstack_owner *mmix_rstack_owner_create(struct mm_struct *mm, u64 *id,
 						   unsigned long *base);
+struct mmix_rstack_owner *mmix_rstack_owner_fork_root(struct mm_struct *mm,
+						     u64 *id, unsigned long *base);
 int mmix_rstack_owner_free(struct mmix_rstack_owner *owner);
 int mmix_rstack_reserve_peer_id(u64 *id);
 int mmix_rstack_rebind_peer(struct mmix_rstack_owner *owner, unsigned long base, u64 id);

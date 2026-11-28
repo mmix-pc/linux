@@ -223,7 +223,9 @@ static void numbers_and_errors(struct kunit *test)
 				    1UL << 32 | __NR_getpid,
 				    1UL << 63 | __NR_getpid,
 				    ~0UL,
+#ifndef CONFIG_NET
 				    __NR_socket,
+#endif
 				    __NR_clone3 };
 	struct pt_regs *regs = kunit_kzalloc(test, sizeof(*regs), GFP_KERNEL);
 	long results[] = { -1, -4095, -4096, 0, 4096 };

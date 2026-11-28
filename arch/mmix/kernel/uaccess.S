@@ -1,4 +1,9 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
+#include <linux/export.h>
+
+EXPORT_SYMBOL(raw_copy_to_user)
+EXPORT_SYMBOL(mmix_user_store32)
+
 .text
 .balign 4
 .globl raw_copy_from_user

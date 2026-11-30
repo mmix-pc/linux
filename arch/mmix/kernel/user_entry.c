@@ -144,8 +144,13 @@ static int prepare_return(struct mmix_user_entry *entry)
 		return -EFAULT;
 	if (entry->step_state && entry->regs.r_xx >> 32 == 0x03000000UL)
 		entry->regs.r_zz &= ~1UL;
-	memcpy(entry->regs.regs, mmix_user_rstack_state(entry->stack)->regs.regs,
-	       sizeof(entry->regs.regs));
+	/* Native return restores locals from the shadow; stepping keeps a full view. */
+	if (entry->ops == &native_ops && !entry->step_state)
+		memcpy(entry->regs.regs + 230, state->regs.regs + 230,
+		       26 * sizeof(*entry->regs.regs));
+	else
+		memcpy(entry->regs.regs, mmix_user_rstack_state(entry->stack)->regs.regs,
+		       sizeof(entry->regs.regs));
 	entry->rstack_sync_pending = false;
 	return 0;
 }
@@ -354,14 +359,16 @@ int mmix_user_dispatch(struct mmix_user_entry *entry)
 					 regs->regs + 230);
 	if (error)
 		goto failed;
-	/* The interrupted globals are already in the entry frame. */
-	memcpy(regs->regs, state->regs.regs, 230 * sizeof(*regs->regs));
+
 	regs->pc = regs->r_ww;
 	regs->syscall_nr = -1;
 	entry->ptrace_redirect = false;
 	pending = regs->r_q & ((0xffUL << 32) | MMIX_IRQ_EXTERNAL);
 	syscall = (regs->r_xx >> 63) && (u32)regs->r_xx == 0x00010000 &&
 		  !(pending & (0xffUL << 32));
+	/* Native syscall publication fills the bank before any syscall observer. */
+	if (!syscall || entry->ops != &native_ops)
+		memcpy(regs->regs, state->regs.regs, 230 * sizeof(*regs->regs));
 	breakpoint = (regs->r_xx >> 63) && (u32)regs->r_xx == MMIX_BREAKPOINT_INSN &&
 		     !(pending & (0xffUL << 32));
 	if (entry->step_state && (u32)regs->r_xx == 0xfd000000 &&

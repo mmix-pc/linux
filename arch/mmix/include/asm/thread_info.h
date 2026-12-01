@@ -20,6 +20,8 @@ struct thread_info {
 
 #define TIF_SYSCALL_TRACE	16
 #define _TIF_SYSCALL_TRACE	(1UL << TIF_SYSCALL_TRACE)
+#define TIF_SYSCALL_AUDIT	17
+#define _TIF_SYSCALL_AUDIT	(1UL << TIF_SYSCALL_AUDIT)
 
 #include <asm-generic/thread_info_tif.h>
 #endif

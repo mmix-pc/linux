@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
+#include <linux/audit.h>
 #include <linux/interrupt.h>
 #include <linux/irq.h>
 #include <linux/mm.h>
@@ -162,8 +163,16 @@ static int return_to_user(struct mmix_user_entry *entry)
 	bool regs_published = false;
 	int error;
 
-	if (!native)
-		return prepare_return(entry);
+	if (!native) {
+		error = prepare_return(entry);
+		if (IS_ENABLED(CONFIG_AUDITSYSCALL) && !error && entry->syscall_exit_pending) {
+			entry->syscall_exit_pending = false;
+			local_irq_enable();
+			audit_syscall_exit(&entry->regs);
+			local_irq_disable();
+		}
+		return error;
+	}
 	/* Complete deferred services before a syscall-exit or signal-delivery stop. */
 	if (entry->rstack_sync_pending || entry->rstack_query_pending) {
 		error = prepare_return(entry);
@@ -174,6 +183,9 @@ static int return_to_user(struct mmix_user_entry *entry)
 		entry->syscall_exit_pending = false;
 		mmix_ptrace_publish(entry);
 		local_irq_enable();
+		/* Deferred results are final; an exit tracer may still replace them. */
+		if (IS_ENABLED(CONFIG_AUDITSYSCALL))
+			audit_syscall_exit(task_pt_regs(current));
 		if (test_syscall_work(SYSCALL_TRACE))
 			ptrace_report_syscall_exit(task_pt_regs(current), 0);
 		else

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
+#include <linux/audit.h>
 #include <linux/errno.h>
 #include <linux/irqflags.h>
 #include <linux/nospec.h>
@@ -10,6 +11,7 @@
 #include <linux/uaccess.h>
 #include <asm/page.h>
 #include <asm/rstack.h>
+#include <asm/syscall.h>
 #include <asm/spawn.h>
 #include <uapi/asm/rstack.h>
 #include "user_entry.h"
@@ -137,6 +139,9 @@ int mmix_user_syscall(struct mmix_user_entry *entry, void *data)
 		local_irq_disable();
 		return 0;
 	}
+	/* Record the effective number and arguments after the entry tracing stop. */
+	audit_syscall_entry(syscall_get_nr(current, regs),
+			    args[0], args[1], args[2], args[3]);
 	/* A committed gateway may only finish the staged public continuation. */
 	if (entry->context_gateway &&
 	    (nr != __NR_mmix_rstack_context || args[0] != MMIX_RSTACK_CTX_GATE_DONE)) {

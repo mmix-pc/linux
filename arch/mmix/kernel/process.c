@@ -341,12 +341,20 @@ void machine_halt(void)
 
 void machine_power_off(void)
 {
-	machine_halt();
+	mmix_smp_stop();
+	local_irq_disable();
+	do_kernel_power_off();
+	for (;;)
+		cpu_relax();
 }
 
 void machine_restart(char *command)
 {
-	machine_halt();
+	mmix_smp_stop();
+	local_irq_disable();
+	do_kernel_restart(command);
+	for (;;)
+		cpu_relax();
 }
 
 void flush_thread(void)

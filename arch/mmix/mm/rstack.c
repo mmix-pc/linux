@@ -3,7 +3,7 @@
 #include <linux/list.h>
 #include <linux/mm.h>
 #include <linux/mman.h>
-#include <linux/mutex.h>
+#include <linux/rtmutex.h>
 #include <linux/refcount.h>
 #include <linux/sched.h>
 #include <linux/slab.h>
@@ -33,8 +33,11 @@ struct mmix_rstack_owner {
 };
 
 struct mmix_rstack_registry {
-	/* Always acquired before mmap_lock; never acquired by the fault path. */
-	struct mutex lock;
+	/*
+	 * Returns to user mode share this lock: FIFO waiters need priority inheritance.
+	 * Always acquired before mmap_lock; never acquired by the fault path.
+	 */
+	struct rt_mutex lock;
 	struct list_head domains;
 	u64 next_id;
 	unsigned int count;
@@ -129,7 +132,7 @@ int mmix_rstack_mm_init(struct mm_struct *mm)
 	registry = kzalloc_obj(*registry);
 	if (!registry)
 		return -ENOMEM;
-	mutex_init(&registry->lock);
+	rt_mutex_init(&registry->lock);
 	INIT_LIST_HEAD(&registry->domains);
 	registry->next_id = 1;
 	mm->context.rstacks = registry;
@@ -141,20 +144,20 @@ int mmix_rstack_session_get(struct mm_struct *mm)
 	struct mmix_rstack_registry *registry = mm->context.rstacks;
 	int error = 0;
 
-	mutex_lock(&registry->lock);
+	rt_mutex_lock(&registry->lock);
 	if (registry->sessions == 32)
 		error = -EAGAIN;
 	else
 		registry->sessions++;
-	mutex_unlock(&registry->lock);
+	rt_mutex_unlock(&registry->lock);
 	return error;
 }
 
 void mmix_rstack_session_put(struct mm_struct *mm)
 {
-	mutex_lock(&mm->context.rstacks->lock);
+	rt_mutex_lock(&mm->context.rstacks->lock);
 	mm->context.rstacks->sessions--;
-	mutex_unlock(&mm->context.rstacks->lock);
+	rt_mutex_unlock(&mm->context.rstacks->lock);
 }
 
 /* Validate topology and bounds before any faultable prefix copy. */
@@ -165,7 +168,7 @@ int mmix_rstack_prefix(struct mm_struct *mm, u64 id, u64 parent,
 	struct mmix_rstack_owner *owner = current->thread.rstack_owner;
 	int error = -EINVAL;
 
-	mutex_lock(&mm->context.rstacks->lock);
+	rt_mutex_lock(&mm->context.rstacks->lock);
 	domain = find_domain(mm, id);
 	if (domain && domain->parent == parent && owner && owner->mm == mm &&
 	    owner_has(owner, id)) {
@@ -173,7 +176,7 @@ int mmix_rstack_prefix(struct mm_struct *mm, u64 id, u64 parent,
 		if (top >= *base && top - *base <= RSTACK_BACKING_SIZE)
 			error = 0;
 	}
-	mutex_unlock(&mm->context.rstacks->lock);
+	rt_mutex_unlock(&mm->context.rstacks->lock);
 	return error;
 }
 
@@ -231,7 +234,7 @@ static int create_domain(struct mm_struct *mm, struct mmix_rstack_owner *owner,
 	domain = kzalloc_obj(*domain);
 	if (!domain)
 		return -ENOMEM;
-	mutex_lock(&registry->lock);
+	rt_mutex_lock(&registry->lock);
 	if (registry->count == RSTACK_MAX_DOMAINS || !registry->next_id)
 		goto out;
 	if (owner && (owner->count == RSTACK_MAX_DOMAINS ||
@@ -290,13 +293,13 @@ static int create_domain(struct mm_struct *mm, struct mmix_rstack_owner *owner,
 	*id = domain->id;
 	*base = backing;
 	mmap_write_unlock(mm);
-	mutex_unlock(&registry->lock);
+	rt_mutex_unlock(&registry->lock);
 	return 0;
 rollback_slot:
 	mmap_write_unlock(mm);
 	registry->count--;
 out:
-	mutex_unlock(&registry->lock);
+	rt_mutex_unlock(&registry->lock);
 	kfree(domain);
 	return error;
 }
@@ -347,13 +350,13 @@ int mmix_rstack_reserve_peer_id(u64 *id)
 	struct mm_struct *mm = current->mm;
 	struct mmix_rstack_registry *registry = mm->context.rstacks;
 
-	mutex_lock(&registry->lock);
+	rt_mutex_lock(&registry->lock);
 	mmap_write_lock(mm);
 	*id = registry->next_id;
 	if (*id)
 		registry->next_id++;
 	mmap_write_unlock(mm);
-	mutex_unlock(&registry->lock);
+	rt_mutex_unlock(&registry->lock);
 	return *id ? 0 : -EOVERFLOW;
 }
 
@@ -366,7 +369,7 @@ int mmix_rstack_rebind_peer(struct mmix_rstack_owner *owner, unsigned long base,
 
 	if (!owner || owner->mm != mm || !id)
 		return -EINVAL;
-	mutex_lock(&mm->context.rstacks->lock);
+	rt_mutex_lock(&mm->context.rstacks->lock);
 	mmap_write_lock(mm);
 	if (owner->count != 1 || find_domain(mm, id))
 		goto out;
@@ -379,7 +382,7 @@ int mmix_rstack_rebind_peer(struct mmix_rstack_owner *owner, unsigned long base,
 	err = 0;
 out:
 	mmap_write_unlock(mm);
-	mutex_unlock(&mm->context.rstacks->lock);
+	rt_mutex_unlock(&mm->context.rstacks->lock);
 	return err;
 }
 
@@ -448,7 +451,7 @@ struct mmix_rstack_owner *mmix_rstack_owner_alloc(struct mm_struct *mm, u64 chai
 	if (!owner)
 		return ERR_PTR(-ENOMEM);
 	owner->mm = mm;
-	mutex_lock(&registry->lock);
+	rt_mutex_lock(&registry->lock);
 	/* Prepare every acquisition before changing any existing ownership. */
 	while (chain) {
 		domain = find_domain(mm, chain);
@@ -472,11 +475,11 @@ struct mmix_rstack_owner *mmix_rstack_owner_alloc(struct mm_struct *mm, u64 chai
 		domain->managed = true;
 	}
 	mmap_write_unlock(mm);
-	mutex_unlock(&registry->lock);
+	rt_mutex_unlock(&registry->lock);
 	account_owner(1);
 	return owner;
 fail:
-	mutex_unlock(&registry->lock);
+	rt_mutex_unlock(&registry->lock);
 	kfree(owner);
 	return ERR_PTR(error);
 }
@@ -491,17 +494,17 @@ struct mmix_rstack_owner *mmix_rstack_owner_fork_root(struct mm_struct *mm,
 	if (mm == current->mm)
 		return ERR_PTR(-EINVAL);
 	/* The child mm is still unpublished and its copied domains have no owners. */
-	mutex_lock(&mm->context.rstacks->lock);
+	rt_mutex_lock(&mm->context.rstacks->lock);
 	root = find_domain(mm, current->thread.rstack_chain);
 	while (root && root->parent)
 		root = find_domain(mm, root->parent);
-	mutex_unlock(&mm->context.rstacks->lock);
+	rt_mutex_unlock(&mm->context.rstacks->lock);
 	if (!root)
 		return ERR_PTR(-EINVAL);
 	owner = mmix_rstack_owner_alloc(mm, root->id);
 	if (IS_ERR(owner))
 		return owner;
-	mutex_lock(&mm->context.rstacks->lock);
+	rt_mutex_lock(&mm->context.rstacks->lock);
 	mmap_write_lock(mm);
 	list_for_each_entry_safe(domain, next, &mm->context.rstacks->domains, list) {
 		if (domain == root)
@@ -515,7 +518,7 @@ struct mmix_rstack_owner *mmix_rstack_owner_fork_root(struct mm_struct *mm,
 	*id = root->id;
 	*base = root->start + PAGE_SIZE;
 	mmap_write_unlock(mm);
-	mutex_unlock(&mm->context.rstacks->lock);
+	rt_mutex_unlock(&mm->context.rstacks->lock);
 	return owner;
 }
 
@@ -529,7 +532,7 @@ int mmix_rstack_owner_free(struct mmix_rstack_owner *owner)
 	if (!owner)
 		return 0;
 	mm = owner->mm;
-	mutex_lock(&mm->context.rstacks->lock);
+	rt_mutex_lock(&mm->context.rstacks->lock);
 	mmap_write_lock(mm);
 	for (i = 0; i < owner->count; i++) {
 		domain = find_domain(mm, owner->ids[i]);
@@ -539,7 +542,7 @@ int mmix_rstack_owner_free(struct mmix_rstack_owner *owner)
 	}
 	error = collect_domains(mm);
 	mmap_write_unlock(mm);
-	mutex_unlock(&mm->context.rstacks->lock);
+	rt_mutex_unlock(&mm->context.rstacks->lock);
 	account_owner(-1);
 	kfree(owner);
 	return error;
@@ -565,7 +568,7 @@ int mmix_rstack_domain_release(struct mm_struct *mm, u64 id)
 	unsigned int i;
 	int error = -ESRCH;
 
-	mutex_lock(&registry->lock);
+	rt_mutex_lock(&registry->lock);
 	domain = find_domain(mm, id);
 	if (!domain)
 		goto out;
@@ -589,7 +592,7 @@ int mmix_rstack_domain_release(struct mm_struct *mm, u64 id)
 		mmap_write_unlock(mm);
 	}
 out:
-	mutex_unlock(&registry->lock);
+	rt_mutex_unlock(&registry->lock);
 	return error;
 }
 
@@ -603,7 +606,7 @@ struct mmix_rstack_domain *mmix_rstack_domain_begin(struct mm_struct *mm, u64 id
 
 	if (mm != current->mm)
 		return ERR_PTR(-EFAULT);
-	mutex_lock(&registry->lock);
+	rt_mutex_lock(&registry->lock);
 	if (current->thread.rstack_owner &&
 	    (current->thread.rstack_owner->mm != mm ||
 	     !owner_has(current->thread.rstack_owner, id)))
@@ -635,7 +638,7 @@ struct mmix_rstack_domain *mmix_rstack_domain_begin(struct mm_struct *mm, u64 id
 	mmap_read_unlock(mm);
 	return domain;
 invalid:
-	mutex_unlock(&registry->lock);
+	rt_mutex_unlock(&registry->lock);
 	return ERR_PTR(-EFAULT);
 }
 
@@ -643,7 +646,7 @@ void mmix_rstack_domain_end(struct mm_struct *mm, struct mmix_rstack_domain *dom
 {
 	lockdep_assert_held(&mm->context.rstacks->lock);
 	refcount_dec(&domain->refs);
-	mutex_unlock(&mm->context.rstacks->lock);
+	rt_mutex_unlock(&mm->context.rstacks->lock);
 }
 
 int mmix_rstack_dup_mmap(struct mm_struct *oldmm, struct mm_struct *mm)

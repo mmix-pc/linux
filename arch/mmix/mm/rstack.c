@@ -3,6 +3,7 @@
 #include <linux/list.h>
 #include <linux/mm.h>
 #include <linux/mman.h>
+#include <linux/rbtree.h>
 #include <linux/rtmutex.h>
 #include <linux/refcount.h>
 #include <linux/sched.h>
@@ -12,16 +13,19 @@
 
 #define RSTACK_BACKING_SIZE SZ_1M
 #define RSTACK_DOMAIN_SIZE (RSTACK_BACKING_SIZE + 3 * PAGE_SIZE)
-#define RSTACK_MAX_DOMAINS 256
+#define RSTACK_MAX_DOMAINS 2048
+#define RSTACK_MAX_OWNER_DOMAINS 256
 #define RSTACK_MAX_DEPTH 32
 
 struct mmix_rstack_domain {
 	struct list_head list;
+	struct rb_node node;
 	refcount_t refs;
 	u64 id, parent;
 	unsigned long start;
 	unsigned int depth;
 	unsigned int claims;
+	unsigned int children;
 	bool managed;
 };
 
@@ -29,7 +33,7 @@ struct mmix_rstack_owner {
 	/* No mm reference: a task or unpublished-child caller holds mm_users. */
 	struct mm_struct *mm;
 	unsigned int count;
-	u64 ids[RSTACK_MAX_DOMAINS];
+	u64 ids[RSTACK_MAX_OWNER_DOMAINS];
 };
 
 struct mmix_rstack_registry {
@@ -39,6 +43,7 @@ struct mmix_rstack_registry {
 	 */
 	struct rt_mutex lock;
 	struct list_head domains;
+	struct rb_root index;
 	u64 next_id;
 	unsigned int count;
 	unsigned int sessions;
@@ -104,13 +109,36 @@ void mmix_rstack_domain_fail_release(void)
 
 static struct mmix_rstack_domain *find_domain(struct mm_struct *mm, u64 id)
 {
+	struct rb_node *node = mm->context.rstacks->index.rb_node;
 	struct mmix_rstack_domain *domain;
 
 	/* Caller holds the registry mutex or the mm write lock (fork). */
-	list_for_each_entry(domain, &mm->context.rstacks->domains, list)
-		if (domain->id == id)
+	while (node) {
+		domain = rb_entry(node, struct mmix_rstack_domain, node);
+		if (id < domain->id)
+			node = node->rb_left;
+		else if (id > domain->id)
+			node = node->rb_right;
+		else
 			return domain;
+	}
 	return NULL;
+}
+
+/* IDs are unique; publication and peer rebind hold mmap_lock for fork readers. */
+static void index_domain(struct mmix_rstack_registry *registry,
+			 struct mmix_rstack_domain *domain)
+{
+	struct rb_node **link = &registry->index.rb_node, *parent = NULL;
+	struct mmix_rstack_domain *entry;
+
+	while (*link) {
+		parent = *link;
+		entry = rb_entry(parent, struct mmix_rstack_domain, node);
+		link = domain->id < entry->id ? &parent->rb_left : &parent->rb_right;
+	}
+	rb_link_node(&domain->node, parent, link);
+	rb_insert_color(&domain->node, &registry->index);
 }
 
 static bool owner_has(struct mmix_rstack_owner *owner, u64 id)
@@ -134,6 +162,7 @@ int mmix_rstack_mm_init(struct mm_struct *mm)
 		return -ENOMEM;
 	rt_mutex_init(&registry->lock);
 	INIT_LIST_HEAD(&registry->domains);
+	registry->index = RB_ROOT;
 	registry->next_id = 1;
 	mm->context.rstacks = registry;
 	return 0;
@@ -222,7 +251,7 @@ static int create_domain(struct mm_struct *mm, struct mmix_rstack_owner *owner,
 			 u64 parent, u64 *id, unsigned long *base)
 {
 	struct mmix_rstack_registry *registry = mm->context.rstacks;
-	struct mmix_rstack_domain *domain, *ancestor;
+	struct mmix_rstack_domain *domain, *ancestor = NULL;
 	unsigned long address, backing, populate;
 	vma_flags_t flags = legacy_to_vma_flags(VM_DONTEXPAND);
 	int error = -ENOMEM;
@@ -237,7 +266,7 @@ static int create_domain(struct mm_struct *mm, struct mmix_rstack_owner *owner,
 	rt_mutex_lock(&registry->lock);
 	if (registry->count == RSTACK_MAX_DOMAINS || !registry->next_id)
 		goto out;
-	if (owner && (owner->count == RSTACK_MAX_DOMAINS ||
+	if (owner && (owner->count == RSTACK_MAX_OWNER_DOMAINS ||
 		      (parent && !owner_has(owner, parent)))) {
 		error = -EPERM;
 		goto out;
@@ -288,6 +317,9 @@ static int create_domain(struct mm_struct *mm, struct mmix_rstack_owner *owner,
 		domain->claims = 1;
 		domain->managed = true;
 	}
+	if (ancestor)
+		ancestor->children++;
+	index_domain(registry, domain);
 	list_add_tail(&domain->list, &registry->domains);
 	account_domain(1);
 	*id = domain->id;
@@ -335,16 +367,6 @@ struct mmix_rstack_owner *mmix_rstack_owner_create(struct mm_struct *mm, u64 *id
 	return owner;
 }
 
-static bool has_children(struct mm_struct *mm, u64 id)
-{
-	struct mmix_rstack_domain *child;
-
-	list_for_each_entry(child, &mm->context.rstacks->domains, list)
-		if (child->parent == id)
-			return true;
-	return false;
-}
-
 int mmix_rstack_reserve_peer_id(u64 *id)
 {
 	struct mm_struct *mm = current->mm;
@@ -375,10 +397,12 @@ int mmix_rstack_rebind_peer(struct mmix_rstack_owner *owner, unsigned long base,
 		goto out;
 	domain = find_domain(mm, owner->ids[0]);
 	if (!domain || domain->parent || domain->claims != 1 ||
-	    refcount_read(&domain->refs) != 1 || has_children(mm, domain->id) ||
+	    refcount_read(&domain->refs) != 1 || domain->children ||
 	    domain->start + PAGE_SIZE != base)
 		goto out;
+	rb_erase(&domain->node, &mm->context.rstacks->index);
 	domain->id = owner->ids[0] = id;
+	index_domain(mm->context.rstacks, domain);
 	err = 0;
 out:
 	mmap_write_unlock(mm);
@@ -405,6 +429,9 @@ static int unmap_domain(struct mm_struct *mm, struct mmix_rstack_domain *domain)
 		mark_domain(mm, domain, true);
 		return error;
 	}
+	if (domain->parent)
+		find_domain(mm, domain->parent)->children--;
+	rb_erase(&domain->node, &mm->context.rstacks->index);
 	list_del(&domain->list);
 	account_domain(-1);
 	mm->context.rstacks->count--;
@@ -415,23 +442,27 @@ static int unmap_domain(struct mm_struct *mm, struct mmix_rstack_domain *domain)
 /* Reclaim descendants first, including ancestors whose last owner has exited. */
 static int collect_domains(struct mm_struct *mm)
 {
-	struct mmix_rstack_domain *domain;
+	struct mmix_rstack_domain *domain, *next;
+	bool collected;
 	int error;
 
 	/* Unpublished foreign-mm rollback is completed by its ordinary mmput. */
 	if (mm != current->mm)
 		return 0;
 
-restart:
-	list_for_each_entry(domain, &mm->context.rstacks->domains, list) {
-		if (!domain->managed || domain->claims ||
-		    refcount_read(&domain->refs) != 1 || has_children(mm, domain->id))
-			continue;
-		error = unmap_domain(mm, domain);
-		if (error)
-			return error;
-		goto restart;
-	}
+	/* Each pass removes leaves; at most the bounded chain depth is revisited. */
+	do {
+		collected = false;
+		list_for_each_entry_safe(domain, next, &mm->context.rstacks->domains, list) {
+			if (!domain->managed || domain->claims ||
+			    refcount_read(&domain->refs) != 1 || domain->children)
+				continue;
+			error = unmap_domain(mm, domain);
+			if (error)
+				return error;
+			collected = true;
+		}
+	} while (collected);
 	return 0;
 }
 
@@ -510,11 +541,13 @@ struct mmix_rstack_owner *mmix_rstack_owner_fork_root(struct mm_struct *mm,
 		if (domain == root)
 			continue;
 		mark_domain(mm, domain, false);
+		rb_erase(&domain->node, &mm->context.rstacks->index);
 		list_del(&domain->list);
 		mm->context.rstacks->count--;
 		account_domain(-1);
 		kfree(domain);
 	}
+	root->children = 0;
 	*id = root->id;
 	*base = root->start + PAGE_SIZE;
 	mmap_write_unlock(mm);
@@ -585,7 +618,7 @@ int mmix_rstack_domain_release(struct mm_struct *mm, u64 id)
 		mmap_write_unlock(mm);
 	} else {
 		error = -EBUSY;
-		if (refcount_read(&domain->refs) != 1 || has_children(mm, id))
+		if (refcount_read(&domain->refs) != 1 || domain->children)
 			goto out;
 		mmap_write_lock(mm);
 		error = unmap_domain(mm, domain);
@@ -679,6 +712,9 @@ int mmix_rstack_dup_mmap(struct mm_struct *oldmm, struct mm_struct *mm)
 		refcount_set(&domain->refs, 1);
 		domain->claims = 0;
 		domain->managed = false;
+		/* Only the active chain is copied, from leaf towards its root. */
+		domain->children = registry->count ? 1 : 0;
+		index_domain(registry, domain);
 		list_add_tail(&domain->list, &registry->domains);
 		account_domain(1);
 		registry->count++;

@@ -111,7 +111,7 @@ static void owned_domains(struct kunit *test)
 	u64 old_chain = current->thread.rstack_chain;
 
 	KUNIT_ASSERT_NOT_NULL(test, mm);
-	roots = kunit_kcalloc(test, 256, sizeof(*roots), GFP_KERNEL);
+	roots = kunit_kcalloc(test, 2048, sizeof(*roots), GFP_KERNEL);
 	if (!roots) {
 		mmput(mm);
 		KUNIT_FAIL(test, "allocate identity array");
@@ -238,14 +238,14 @@ static void owned_domains(struct kunit *test)
 		KUNIT_EXPECT_EQ(test, mm->map_count, maps);
 		mmix_rstack_domain_fail_after(-1);
 	}
-	for (i = 0; i < 256; i++) {
+	for (i = 0; i < 2048; i++) {
 		error = mmix_rstack_domain_create(mm, 0, &roots[i], &address);
 		KUNIT_EXPECT_EQ(test, error, 0);
 		if (error)
 			break;
 		KUNIT_EXPECT_GT(test, roots[i], root);
 	}
-	if (i == 256)
+	if (i == 2048)
 		KUNIT_EXPECT_EQ(test, mmix_rstack_domain_create(mm, 0, &extra, &address), -ENOMEM);
 	while (i)
 		KUNIT_EXPECT_EQ(test, mmix_rstack_domain_release(mm, roots[--i]), 0);
@@ -764,10 +764,130 @@ out:
 	kunit_info(test, "MMIX_INDEPENDENT owners=4 cycles=100 rollback=ok isolation=ok exit=ok\n");
 }
 
+/* Population and per-owner authority must remain independent limits. */
+static void domain_capacity(struct kunit *test)
+{
+	struct mm_struct *mm = mm_alloc();
+	struct mmix_rstack_owner **owners, *extra;
+	struct mmix_rstack_domain *domain;
+	u64 *ids, id, stale, sibling;
+	unsigned long base, address;
+	u64 old_chain = current->thread.rstack_chain;
+	unsigned int i, cycle;
+	int maps, error;
+
+	KUNIT_ASSERT_NOT_NULL(test, mm);
+	KUNIT_ASSERT_NULL(test, current->thread.rstack_owner);
+	owners = kunit_kcalloc(test, 2048, sizeof(*owners), GFP_KERNEL);
+	ids = kunit_kcalloc(test, 2048, sizeof(*ids), GFP_KERNEL);
+	if (!owners || !ids) {
+		mmput(mm);
+		KUNIT_FAIL(test, "allocate population bookkeeping");
+		return;
+	}
+	mm->mmap_base = TASK_UNMAPPED_BASE;
+	kthread_use_mm(mm);
+	maps = mm->map_count;
+	for (cycle = 0; cycle < 2; cycle++) {
+		for (i = 0; i < 2048; i++) {
+			owners[i] = mmix_rstack_owner_create(mm, &ids[i], &base);
+			if (IS_ERR(owners[i])) {
+				owners[i] = NULL;
+				KUNIT_FAIL(test, "independent root allocation");
+				goto out;
+			}
+		}
+		extra = mmix_rstack_owner_create(mm, &id, &address);
+		KUNIT_EXPECT_TRUE(test, IS_ERR(extra));
+		if (!IS_ERR(extra)) {
+			mmix_rstack_owner_free(extra);
+			goto out;
+		}
+		KUNIT_EXPECT_EQ(test, PTR_ERR(extra), -ENOMEM);
+		KUNIT_EXPECT_EQ(test, mm->map_count, maps + 3 * 2048);
+		/* Lookup the newest root, reject unrelated authority, then reindex it. */
+		current->thread.rstack_chain = ids[2047];
+		current->thread.rstack_owner = owners[0];
+		domain = mmix_rstack_domain_begin(mm, ids[2047], base, sizeof(long));
+		KUNIT_EXPECT_TRUE(test, IS_ERR(domain));
+		if (!IS_ERR(domain))
+			mmix_rstack_domain_end(mm, domain);
+		current->thread.rstack_owner = owners[2047];
+		domain = mmix_rstack_domain_begin(mm, ids[2047], base, sizeof(long));
+		KUNIT_EXPECT_FALSE(test, IS_ERR(domain));
+		if (!IS_ERR(domain))
+			mmix_rstack_domain_end(mm, domain);
+		stale = ids[2047];
+		KUNIT_EXPECT_EQ(test, mmix_rstack_reserve_peer_id(&id), 0);
+		KUNIT_EXPECT_EQ(test, mmix_rstack_rebind_peer(owners[2047], base, id), 0);
+		current->thread.rstack_chain = id;
+		domain = mmix_rstack_domain_begin(mm, id, base, sizeof(long));
+		KUNIT_EXPECT_FALSE(test, IS_ERR(domain));
+		if (!IS_ERR(domain))
+			mmix_rstack_domain_end(mm, domain);
+		KUNIT_EXPECT_EQ(test, mmix_rstack_domain_release(mm, stale), -ESRCH);
+		current->thread.rstack_owner = NULL;
+		/* Reuse every other slot without disturbing the surviving roots. */
+		for (i = 0; i < 2048; i += 2) {
+			KUNIT_EXPECT_EQ(test, mmix_rstack_owner_free(owners[i]), 0);
+			owners[i] = NULL;
+			KUNIT_EXPECT_EQ(test, mmix_rstack_domain_release(mm, ids[i]), -ESRCH);
+		}
+		for (i = 0; i < 2048; i += 2) {
+			stale = ids[i];
+			owners[i] = mmix_rstack_owner_create(mm, &ids[i], &address);
+			if (IS_ERR(owners[i])) {
+				owners[i] = NULL;
+				KUNIT_FAIL(test, "capacity reuse allocation");
+				goto out;
+			}
+			KUNIT_EXPECT_GT(test, ids[i], stale);
+		}
+		for (i = 0; i < 2048; i++) {
+			KUNIT_EXPECT_EQ(test, mmix_rstack_owner_free(owners[i]), 0);
+			owners[i] = NULL;
+		}
+		KUNIT_EXPECT_EQ(test, mm->map_count, maps);
+	}
+	/* One owner may hold siblings, but cannot consume the entire mm budget. */
+	owners[0] = mmix_rstack_owner_create(mm, &ids[0], &base);
+	if (IS_ERR(owners[0])) {
+		owners[0] = NULL;
+		KUNIT_FAIL(test, "owner limit root allocation");
+		goto out;
+	}
+	current->thread.rstack_owner = owners[0];
+	for (i = 1; i < 256; i++) {
+		error = mmix_rstack_domain_create(mm, ids[0], &sibling, &address);
+		KUNIT_EXPECT_EQ(test, error, 0);
+		if (error)
+			goto out;
+	}
+	KUNIT_EXPECT_EQ(test, mmix_rstack_domain_create(mm, ids[0], &id, &address), -EPERM);
+	KUNIT_EXPECT_EQ(test, mm->map_count, maps + 3 * 256);
+	extra = mmix_rstack_owner_create(mm, &id, &address);
+	KUNIT_EXPECT_FALSE(test, IS_ERR(extra));
+	if (!IS_ERR(extra))
+		KUNIT_EXPECT_EQ(test, mmix_rstack_owner_free(extra), 0);
+	KUNIT_EXPECT_EQ(test, mmix_rstack_domain_release(mm, sibling), 0);
+	KUNIT_EXPECT_EQ(test, mmix_rstack_domain_create(mm, ids[0], &id, &address), 0);
+	kunit_info(test, "MMIX_CAPACITY roots=2048 cycles=2 owner=256 rebind=ok reuse=ok\n");
+out:
+	current->thread.rstack_owner = NULL;
+	for (i = 0; i < 2048; i++)
+		if (owners[i])
+			KUNIT_EXPECT_EQ(test, mmix_rstack_owner_free(owners[i]), 0);
+	KUNIT_EXPECT_EQ(test, mm->map_count, maps);
+	current->thread.rstack_chain = old_chain;
+	kthread_unuse_mm(mm);
+	mmput(mm);
+}
+
 static struct kunit_case rstack_domain_cases[] = {
 	KUNIT_CASE(owned_domains),
 	KUNIT_CASE(shared_owners),
 	KUNIT_CASE_SLOW(independent_owners),
+	KUNIT_CASE_SLOW(domain_capacity),
 	{}
 };
 

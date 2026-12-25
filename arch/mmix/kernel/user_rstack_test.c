@@ -5,7 +5,7 @@
 #include <linux/delay.h>
 #include <linux/sched/task.h>
 #include <linux/slab.h>
-#include "user_rstack.h"
+#include "user_entry.h"
 #include "user_rstack_test.h"
 
 static void release_test_stack(void *pointer)
@@ -235,6 +235,58 @@ static void user_rstack_validation(struct kunit *test)
 	KUNIT_EXPECT_EQ(test, written, 11UL);
 }
 
+static void user_rstack_reuse(struct kunit *test)
+{
+	struct mmix_user_rstack_state *stack = mmix_user_rstack_alloc();
+	struct mmix_user_capture c = { 230, 2, 0x600010, 0x600000, 0x600000 };
+	unsigned long globals[26] = {}, *shadow;
+	const struct mmix_user_state *state;
+	struct mmix_user_state *writable;
+
+	KUNIT_ASSERT_NOT_NULL(test, stack);
+	KUNIT_ASSERT_EQ(test, kunit_add_action_or_reset(test, release_test_stack, stack), 0);
+	shadow = mmix_user_rstack_shadow(stack);
+	state = mmix_user_rstack_read(stack);
+	globals[254 - 230] = MMIX_TASK_SIZE;
+	shadow[0] = 1;
+	shadow[1] = 2;
+	shadow[2] = 3;
+	shadow[3] = 4;
+	shadow[4] = 2;
+	shadow[43] = 230UL << 56;
+	KUNIT_ASSERT_EQ(test, mmix_user_rstack_capture(stack, &c, 0x400000, globals), 0);
+	KUNIT_EXPECT_EQ(test, state->regs.regs[1], 4ULL);
+	KUNIT_EXPECT_EQ(test, state->pending.data[1], 2ULL);
+	mmix_user_rstack_set_result(stack, -EINTR);
+	KUNIT_EXPECT_TRUE(test, mmix_user_rstack_captured(stack));
+
+	/* Both prefixes shrink to zero, then locals grow after native return. */
+	c.r_l = 0;
+	c.r_o = c.start;
+	shadow[0] = 0;
+	shadow[39] = 230UL << 56;
+	KUNIT_ASSERT_EQ(test, mmix_user_rstack_capture(stack, &c, 0x400000, globals), 0);
+	KUNIT_EXPECT_EQ(test, mmix_user_rstack_validate(state), 0);
+	KUNIT_ASSERT_EQ(test, mmix_user_rstack_materialize(stack, mmix_user_write, NULL), 0);
+	KUNIT_EXPECT_FALSE(test, mmix_user_rstack_captured(stack));
+	c.r_l = 1;
+	shadow[0] = 42;
+	shadow[1] = 1;
+	shadow[40] = 230UL << 56;
+	KUNIT_ASSERT_EQ(test, mmix_user_rstack_capture(stack, &c, 0x400000, globals), 0);
+	KUNIT_EXPECT_EQ(test, state->regs.regs[0], 42ULL);
+	KUNIT_EXPECT_EQ(test, mmix_user_rstack_validate(state), 0);
+
+	/* A writable borrow invalidates both the result and the tail shortcuts. */
+	writable = mmix_user_rstack_state(stack);
+	KUNIT_EXPECT_FALSE(test, mmix_user_rstack_captured(stack));
+	writable->regs.regs[229] = 1;
+	writable->pending.data[MMIX_RSTACK_MAX_WORDS - 1] = 1;
+	KUNIT_EXPECT_EQ(test, mmix_user_rstack_validate_owned(stack), -EINVAL);
+	KUNIT_ASSERT_EQ(test, mmix_user_rstack_capture(stack, &c, 0x400000, globals), 0);
+	KUNIT_EXPECT_EQ(test, mmix_user_rstack_validate(state), 0);
+}
+
 static int snapshot_worker(void *unused)
 {
 	return 0;
@@ -309,6 +361,7 @@ static void user_rstack_ownership(struct kunit *test)
 
 static struct kunit_case user_rstack_cases[] = { KUNIT_CASE(user_rstack_hardware),
 						 KUNIT_CASE(user_rstack_validation),
+						 KUNIT_CASE(user_rstack_reuse),
 						 KUNIT_CASE(user_rstack_ownership),
 						 {} };
 

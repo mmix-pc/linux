@@ -28,6 +28,8 @@ void mmix_user_rstack_free(struct mmix_user_rstack_state **owner);
 struct mmix_user_rstack_state *mmix_user_rstack_dup(const struct mmix_user_rstack_state *source);
 /* Access only while the owner is quiescent on a trusted kernel stack. */
 const struct mmix_user_state *mmix_user_rstack_read(const struct mmix_user_rstack_state *stack);
+/* True while only r231 may differ from the native trap capture. */
+bool mmix_user_rstack_captured(const struct mmix_user_rstack_state *stack);
 void mmix_user_rstack_set_result(struct mmix_user_rstack_state *stack, unsigned long result);
 /* A writable pointer expires at the next capture and forces full validation. */
 struct mmix_user_state *mmix_user_rstack_state(struct mmix_user_rstack_state *stack);

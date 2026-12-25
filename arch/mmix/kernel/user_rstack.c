@@ -3,13 +3,18 @@
 #include <linux/mm.h>
 #include <linux/sched.h>
 #include <linux/slab.h>
-#include "user_rstack.h"
+#include "user_entry.h"
 
 struct mmix_user_rstack_state {
 	struct mmix_user_state state;
 	void *shadow;
 	void *continuation;
-	bool captured_tails;
+	/* A native capture permits only result updates until a mutable borrow. */
+	enum {
+		MMIX_SNAPSHOT_UNKNOWN,
+		MMIX_SNAPSHOT_CAPTURED,
+		MMIX_SNAPSHOT_MATERIALIZED,
+	} snapshot;
 };
 
 #if defined(CONFIG_MMIX_BOOT_TEST) || defined(CONFIG_MMIX_USER_TEST)
@@ -108,13 +113,18 @@ struct mmix_user_rstack_state *mmix_user_rstack_dup(const struct mmix_user_rstac
 
 struct mmix_user_state *mmix_user_rstack_state(struct mmix_user_rstack_state *stack)
 {
-	stack->captured_tails = false;
+	stack->snapshot = MMIX_SNAPSHOT_UNKNOWN;
 	return &stack->state;
 }
 
 const struct mmix_user_state *mmix_user_rstack_read(const struct mmix_user_rstack_state *stack)
 {
 	return &stack->state;
+}
+
+bool mmix_user_rstack_captured(const struct mmix_user_rstack_state *stack)
+{
+	return stack->snapshot == MMIX_SNAPSHOT_CAPTURED;
 }
 
 void mmix_user_rstack_set_result(struct mmix_user_rstack_state *stack, unsigned long result)
@@ -180,8 +190,14 @@ int mmix_user_rstack_capture(struct mmix_user_rstack_state *stack,
 	struct mmix_user_state *s = &stack->state;
 	unsigned long base, size, ga, prefix_bytes;
 	unsigned long *locals, *globals, *specials;
+	unsigned long locals_end = c->r_g, pending_end = MMIX_RSTACK_MAX_WORDS;
 
-	stack->captured_tails = false;
+	/* Only a shrinking live prefix can expose data in a known zero tail. */
+	if (stack->snapshot != MMIX_SNAPSHOT_UNKNOWN && interrupted_globals) {
+		locals_end = s->regs.r_l;
+		pending_end = s->pending.count;
+	}
+	stack->snapshot = MMIX_SNAPSHOT_UNKNOWN;
 	/* MMIX retains the logical PC's low bits; only instruction fetch aligns. */
 	if (mmix_user_rstack_window(c, &base, &size) || pc >= MMIX_TASK_SIZE)
 		return -EINVAL;
@@ -192,7 +208,8 @@ int mmix_user_rstack_capture(struct mmix_user_rstack_state *stack,
 	if (locals[c->r_l] != c->r_l || (ga >> 56) != c->r_g || (ga & ~(0xffUL << 56 | 0x3ffffUL)))
 		return -EINVAL;
 	/* Metadata is valid. Only unused register and pending slots need clearing. */
-	memset(s->regs.regs + c->r_l, 0, (c->r_g - c->r_l) * sizeof(*locals));
+	if (locals_end > c->r_l)
+		memset(s->regs.regs + c->r_l, 0, (locals_end - c->r_l) * sizeof(*locals));
 	s->regs.pc = pc;
 	s->regs.r_g = c->r_g;
 	s->regs.r_l = c->r_l;
@@ -212,12 +229,14 @@ int mmix_user_rstack_capture(struct mmix_user_rstack_state *stack,
 	if (c->r_s != c->r_o)
 		memcpy((void *)s->pending.data + prefix_bytes, stack->shadow + (c->r_s - base),
 		       c->r_o - c->r_s);
-	memset(s->pending.data + s->pending.count, 0,
-	       sizeof(s->pending.data) - (c->r_o - c->start));
+	if (pending_end > s->pending.count)
+		memset(s->pending.data + s->pending.count, 0,
+		       (pending_end - s->pending.count) * sizeof(*s->pending.data));
 	/* Capture established the geometry and both zero tails; entry supplies SP. */
 	if (interrupted_globals && !valid_user_sp(s->regs.regs[254]))
 		return -EINVAL;
-	stack->captured_tails = interrupted_globals != NULL;
+	if (interrupted_globals)
+		stack->snapshot = MMIX_SNAPSHOT_CAPTURED;
 	return 0;
 }
 
@@ -282,7 +301,7 @@ int mmix_user_rstack_validate_owned(const struct mmix_user_rstack_state *stack)
 {
 	if (stack->state.regs.pc >= MMIX_TASK_SIZE)
 		return -EINVAL;
-	return validate_snapshot(&stack->state, stack->captured_tails);
+	return validate_snapshot(&stack->state, mmix_user_rstack_captured(stack));
 }
 
 int mmix_user_rstack_materialize(struct mmix_user_rstack_state *stack,
@@ -290,16 +309,15 @@ int mmix_user_rstack_materialize(struct mmix_user_rstack_state *stack,
 				 void *arg)
 {
 	struct mmix_user_state *s = &stack->state;
+	bool captured = mmix_user_rstack_captured(stack);
 	int error = mmix_user_rstack_validate_owned(stack);
 
-	/* Consume the proof before any callback. Always recheck resume geometry. */
-	stack->captured_tails = false;
+	/* Consume validation before any callback, including partial writes. */
+	stack->snapshot = MMIX_SNAPSHOT_UNKNOWN;
 	if (error || (!write && s->pending.count))
 		return -EINVAL;
-	if (!s->pending.count)
-		return 0;
 #ifdef CONFIG_MMIX_BOOT_TEST
-	{
+	if (s->pending.count) {
 		long limit = atomic_long_xchg(&write_limit, -1);
 		size_t size = s->pending.count * sizeof(unsigned long);
 
@@ -310,8 +328,13 @@ int mmix_user_rstack_materialize(struct mmix_user_rstack_state *stack,
 		}
 	}
 #endif
-	return write(arg, s->pending.start, s->pending.data,
-		     s->pending.count * sizeof(unsigned long));
+	if (s->pending.count)
+		error = write(arg, s->pending.start, s->pending.data,
+			      s->pending.count * sizeof(unsigned long));
+	/* The native copy preserves zero tails for capture, not validation. */
+	if (!error && captured && write == mmix_user_write)
+		stack->snapshot = MMIX_SNAPSHOT_MATERIALIZED;
+	return error;
 }
 
 void mmix_user_rstack_build_validated_shadow(struct mmix_user_rstack_state *stack,

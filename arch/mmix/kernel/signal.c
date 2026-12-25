@@ -232,13 +232,14 @@ out:
 
 static bool syscall_restart(struct mmix_user_entry *entry, struct ksignal *ksig)
 {
-	struct mmix_user_state *state = mmix_user_rstack_state(entry->stack);
-	long result = state->regs.regs[231];
+	struct mmix_user_state *state;
+	long result;
 	bool restart = false;
 
 	if (!entry->syscall_result)
 		return false;
 	entry->syscall_result = false;
+	result = mmix_user_rstack_read(entry->stack)->regs.regs[231];
 	switch (result) {
 	case -ERESTARTNOINTR:
 		restart = true;
@@ -253,6 +254,7 @@ static bool syscall_restart(struct mmix_user_entry *entry, struct ksignal *ksig)
 	default:
 		return false;
 	}
+	state = mmix_user_rstack_state(entry->stack);
 	state->regs.regs[231] = restart ? entry->regs.syscall_args[0] : -EINTR;
 	if (restart) {
 		state->regs.pc -= 4;

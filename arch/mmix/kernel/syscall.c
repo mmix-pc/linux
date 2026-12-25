@@ -21,12 +21,12 @@
 
 static struct mmix_rstack_domain *rstack_syscall_begin(struct mmix_user_entry *entry)
 {
-	struct mmix_user_state *state;
+	const struct mmix_user_state *state;
 
 	if (!current->thread.rstack_chain)
 		return ERR_PTR(-EFAULT);
-	state = mmix_user_rstack_state(entry->stack);
-	if (mmix_user_rstack_validate(state))
+	state = mmix_user_rstack_read(entry->stack);
+	if (mmix_user_rstack_validate_owned(entry->stack))
 		return ERR_PTR(-EFAULT);
 	return mmix_rstack_domain_begin(current->mm, current->thread.rstack_chain,
 					state->pending.start,
@@ -230,6 +230,6 @@ int mmix_user_syscall(struct mmix_user_entry *entry, void *data)
 		return 0;
 	entry->syscall_result = nr != -1UL;
 	regs->regs[231] = result;
-	mmix_user_rstack_state(entry->stack)->regs.regs[231] = result;
+	mmix_user_rstack_set_result(entry->stack, result);
 	return 0;
 }

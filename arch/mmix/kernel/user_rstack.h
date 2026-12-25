@@ -26,7 +26,10 @@ struct task_struct;
 struct mmix_user_rstack_state *mmix_user_rstack_alloc(void);
 void mmix_user_rstack_free(struct mmix_user_rstack_state **owner);
 struct mmix_user_rstack_state *mmix_user_rstack_dup(const struct mmix_user_rstack_state *source);
-/* Accessed only while the owner is quiescent on a trusted kernel stack. */
+/* Access only while the owner is quiescent on a trusted kernel stack. */
+const struct mmix_user_state *mmix_user_rstack_read(const struct mmix_user_rstack_state *stack);
+void mmix_user_rstack_set_result(struct mmix_user_rstack_state *stack, unsigned long result);
+/* A writable pointer expires at the next capture and forces full validation. */
 struct mmix_user_state *mmix_user_rstack_state(struct mmix_user_rstack_state *stack);
 /* Borrowed until the current or quiescent target resumes or releases its state. */
 const struct mmix_user_state *mmix_user_rstack_snapshot(struct task_struct *task);
@@ -39,6 +42,7 @@ int mmix_user_rstack_capture(struct mmix_user_rstack_state *stack,
 			     const struct mmix_user_capture *capture, unsigned long pc,
 			     const unsigned long *interrupted_globals);
 int mmix_user_rstack_validate(const struct mmix_user_state *state);
+int mmix_user_rstack_validate_owned(const struct mmix_user_rstack_state *stack);
 int mmix_user_rstack_materialize(struct mmix_user_rstack_state *stack,
 				 int (*write)(void *, unsigned long, const void *, size_t),
 				 void *arg);

@@ -98,7 +98,7 @@ static void user_rstack_validation(struct kunit *test)
 	struct mmix_user_state *s;
 	struct mmix_user_capture c = { 230, 0, 0x602000, 0x602000, 0x600000 };
 	unsigned long base = 1, top = 2, size, partial[2] = {};
-	unsigned long *shadow, *rc, globals[26] = {};
+	unsigned long *shadow, *rc, globals[26] = {}, written = 0;
 	unsigned int i;
 
 	KUNIT_ASSERT_NOT_NULL(test, stack);
@@ -215,6 +215,24 @@ static void user_rstack_validation(struct kunit *test)
 	KUNIT_EXPECT_EQ(test, s->pending.data[1], 0x3344ULL);
 	for (i = 0; i < 9; i++)
 		KUNIT_EXPECT_EQ(test, s->pending.data[i + 2], (unsigned long long)(0x5500 + i));
+
+	/* A mutable borrow must restore both tail checks before any write. */
+	globals[254 - 230] = MMIX_TASK_SIZE;
+	KUNIT_ASSERT_EQ(test, mmix_user_rstack_capture(stack, &c, 0x400000, globals), 0);
+	s = mmix_user_rstack_state(stack);
+	s->pending.data[11] = 1;
+	KUNIT_EXPECT_EQ(test, mmix_user_rstack_materialize(stack, discard_write, &written),
+			-EINVAL);
+	KUNIT_ASSERT_EQ(test, mmix_user_rstack_capture(stack, &c, 0x400000, globals), 0);
+	s = mmix_user_rstack_state(stack);
+	s->regs.regs[0] = 1;
+	KUNIT_EXPECT_EQ(test, mmix_user_rstack_materialize(stack, discard_write, &written),
+			-EINVAL);
+	KUNIT_EXPECT_EQ(test, written, 0UL);
+	KUNIT_ASSERT_EQ(test, mmix_user_rstack_capture(stack, &c, 0x400000, globals), 0);
+	mmix_user_rstack_set_result(stack, -EINTR);
+	KUNIT_EXPECT_EQ(test, mmix_user_rstack_materialize(stack, discard_write, &written), 0);
+	KUNIT_EXPECT_EQ(test, written, 11UL);
 }
 
 static int snapshot_worker(void *unused)

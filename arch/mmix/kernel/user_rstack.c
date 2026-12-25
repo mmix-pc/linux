@@ -9,6 +9,7 @@ struct mmix_user_rstack_state {
 	struct mmix_user_state state;
 	void *shadow;
 	void *continuation;
+	bool captured_tails;
 };
 
 #if defined(CONFIG_MMIX_BOOT_TEST) || defined(CONFIG_MMIX_USER_TEST)
@@ -107,7 +108,19 @@ struct mmix_user_rstack_state *mmix_user_rstack_dup(const struct mmix_user_rstac
 
 struct mmix_user_state *mmix_user_rstack_state(struct mmix_user_rstack_state *stack)
 {
+	stack->captured_tails = false;
 	return &stack->state;
+}
+
+const struct mmix_user_state *mmix_user_rstack_read(const struct mmix_user_rstack_state *stack)
+{
+	return &stack->state;
+}
+
+void mmix_user_rstack_set_result(struct mmix_user_rstack_state *stack, unsigned long result)
+{
+	/* r231 is global and cannot overlap either unused tail. */
+	stack->state.regs.regs[231] = result;
 }
 
 void *mmix_user_rstack_shadow(struct mmix_user_rstack_state *stack)
@@ -168,6 +181,7 @@ int mmix_user_rstack_capture(struct mmix_user_rstack_state *stack,
 	unsigned long base, size, ga, prefix_bytes;
 	unsigned long *locals, *globals, *specials;
 
+	stack->captured_tails = false;
 	/* MMIX retains the logical PC's low bits; only instruction fetch aligns. */
 	if (mmix_user_rstack_window(c, &base, &size) || pc >= MMIX_TASK_SIZE)
 		return -EINVAL;
@@ -203,6 +217,7 @@ int mmix_user_rstack_capture(struct mmix_user_rstack_state *stack,
 	/* Capture established the geometry and both zero tails; entry supplies SP. */
 	if (interrupted_globals && !valid_user_sp(s->regs.regs[254]))
 		return -EINVAL;
+	stack->captured_tails = interrupted_globals != NULL;
 	return 0;
 }
 
@@ -222,7 +237,7 @@ static bool has_nonzero_word(const __u64 *words, size_t count)
 	return false;
 }
 
-static int validate_snapshot(const struct mmix_user_state *s)
+static int validate_snapshot(const struct mmix_user_state *s, bool captured_tails)
 {
 	const struct user_regs_struct *r = &s->regs;
 	const struct mmix_user_rstack *p = &s->pending;
@@ -234,8 +249,11 @@ static int validate_snapshot(const struct mmix_user_state *s)
 	if (p->count > MMIX_RSTACK_MAX_WORDS || mmix_user_rstack_window(&c, &base, &size) ||
 	    r->r_o - p->start != p->count * sizeof(unsigned long) ||
 	    !valid_user_sp(r->regs[254]) ||
-	    (r->r_a & ~0x3ffffUL) ||
-	    has_nonzero_word(r->regs + r->r_l, 230 - r->r_l) ||
+	    (r->r_a & ~0x3ffffUL))
+		return -EINVAL;
+	if (captured_tails)
+		return 0;
+	if (has_nonzero_word(r->regs + r->r_l, 230 - r->r_l) ||
 	    has_nonzero_word(p->data + p->count, MMIX_RSTACK_MAX_WORDS - p->count))
 		return -EINVAL;
 	return 0;
@@ -245,7 +263,7 @@ int mmix_user_rstack_validate(const struct mmix_user_state *s)
 {
 	if (s->regs.pc >= MMIX_TASK_SIZE)
 		return -EINVAL;
-	return validate_snapshot(s);
+	return validate_snapshot(s, false);
 }
 
 /* A protection-fault location is observable, but is not a valid resume PC. */
@@ -254,9 +272,17 @@ const struct mmix_user_state *mmix_user_rstack_snapshot(struct task_struct *task
 	const struct mmix_user_rstack_state *stack = task->thread.user_state;
 
 	/* Core and ptrace callers hold the task stopped for the entire read. */
-	if (!stack || validate_snapshot(&stack->state))
+	if (!stack || validate_snapshot(&stack->state, false))
 		return ERR_PTR(-EIO);
 	return &stack->state;
+}
+
+/* Only capture establishes both zero tails. A mutable borrow revokes them. */
+int mmix_user_rstack_validate_owned(const struct mmix_user_rstack_state *stack)
+{
+	if (stack->state.regs.pc >= MMIX_TASK_SIZE)
+		return -EINVAL;
+	return validate_snapshot(&stack->state, stack->captured_tails);
 }
 
 int mmix_user_rstack_materialize(struct mmix_user_rstack_state *stack,
@@ -264,8 +290,11 @@ int mmix_user_rstack_materialize(struct mmix_user_rstack_state *stack,
 				 void *arg)
 {
 	struct mmix_user_state *s = &stack->state;
+	int error = mmix_user_rstack_validate_owned(stack);
 
-	if (mmix_user_rstack_validate(s) || (!write && s->pending.count))
+	/* Consume the proof before any callback. Always recheck resume geometry. */
+	stack->captured_tails = false;
+	if (error || (!write && s->pending.count))
 		return -EINVAL;
 	if (!s->pending.count)
 		return 0;

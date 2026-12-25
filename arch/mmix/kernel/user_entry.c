@@ -88,10 +88,8 @@ static const struct mmix_user_entry_ops native_ops = {
 
 static int prepare_return(struct mmix_user_entry *entry)
 {
-	struct mmix_user_state *state = mmix_user_rstack_state(entry->stack);
+	const struct mmix_user_state *state = mmix_user_rstack_read(entry->stack);
 	struct mmix_rstack_domain *domain = NULL;
-	bool reuse_validation = entry->ops->write == mmix_user_write &&
-			       !entry->rstack_sync_pending && !entry->rstack_query_pending;
 	unsigned long base, top, flags;
 	int error;
 
@@ -99,7 +97,7 @@ static int prepare_return(struct mmix_user_entry *entry)
 		if (entry->ops->write != mmix_user_write || !current->thread.rstack_chain)
 			return -EFAULT;
 		/* This result is still private; failure below must never return to user. */
-		state->regs.regs[231] = 0;
+		mmix_user_rstack_set_result(entry->stack, 0);
 	}
 	local_irq_save(flags);
 	local_irq_enable();
@@ -116,20 +114,27 @@ static int prepare_return(struct mmix_user_entry *entry)
 	if (domain)
 		mmix_rstack_domain_end(current->mm, domain);
 	if (!error && (entry->rstack_sync_pending || entry->rstack_query_pending)) {
+		struct mmix_user_rstack *pending = &mmix_user_rstack_state(entry->stack)->pending;
+
 		/* Backing is now authoritative, including a query output that aliases it. */
-		memset(&state->pending, 0, sizeof(state->pending));
-		state->pending.start = state->regs.r_o;
+		memset(pending, 0, sizeof(*pending));
+		pending->start = state->regs.r_o;
 	}
 	if (!error && entry->rstack_query_pending) {
+		unsigned long left;
+
 		/* Arbitrary output may fault; never hold the owner mutex across this copy. */
-		state->regs.regs[231] = copy_to_user(entry->rstack_query_output,
-						     &entry->rstack_query,
-						     sizeof(entry->rstack_query)) ? -EFAULT : 0;
+		left = copy_to_user(entry->rstack_query_output, &entry->rstack_query,
+				    sizeof(entry->rstack_query));
+		mmix_user_rstack_set_result(entry->stack, left ? -EFAULT : 0);
 		entry->rstack_query_pending = false;
 	}
 	if (!error) {
-		/* The native write copies out without changing the validated snapshot. */
-		if (reuse_validation)
+		/*
+		 * The native writer only copies out. Clearing a validated
+		 * pending window and setting global r231 preserve validity.
+		 */
+		if (entry->ops->write == mmix_user_write)
 			mmix_user_rstack_build_validated_shadow(entry->stack, &base, &top);
 		else
 			error = mmix_user_rstack_prepare(entry->stack, &base, &top);
@@ -356,7 +361,7 @@ out:
 
 int mmix_user_dispatch(struct mmix_user_entry *entry)
 {
-	struct mmix_user_state *state = mmix_user_rstack_state(entry->stack);
+	const struct mmix_user_state *state;
 	struct pt_regs *regs = &entry->regs;
 	struct pt_regs *old_regs;
 	unsigned long pending;
@@ -372,6 +377,7 @@ int mmix_user_dispatch(struct mmix_user_entry *entry)
 	if (error)
 		goto failed;
 
+	state = mmix_user_rstack_read(entry->stack);
 	regs->pc = regs->r_ww;
 	regs->syscall_nr = -1;
 	entry->ptrace_redirect = false;
@@ -387,7 +393,7 @@ int mmix_user_dispatch(struct mmix_user_entry *entry)
 	    (regs->r_xx >> 32 == 0x03000000UL || (pending & BIT_ULL(37)))) {
 		if (regs->r_xx >> 32 != 0x03000000UL)
 			regs->pc -= 4;
-		state->regs.pc = regs->pc;
+		mmix_user_rstack_state(entry->stack)->regs.pc = regs->pc;
 		regs->r_ww = regs->pc;
 		regs->r_xx = 1UL << 63;
 		regs->r_yy = 0;
@@ -434,7 +440,7 @@ int mmix_user_dispatch(struct mmix_user_entry *entry)
 			/* Software instruction-fetch refill names the faulting PC directly. */
 			if (!(regs->r_xx >> 32 == 0x03000000UL && (u32)regs->r_xx == 0xfd000000))
 				regs->pc -= 4;
-			state->regs.pc = regs->pc;
+			mmix_user_rstack_state(entry->stack)->regs.pc = regs->pc;
 		}
 		if (breakpoint && current->thread.rstack_chain &&
 		    entry->ops->write == mmix_user_write) {

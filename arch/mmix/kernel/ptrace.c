@@ -46,7 +46,7 @@ static void copy_user_regs(struct pt_regs *to, const struct user_regs_struct *fr
 
 void mmix_ptrace_publish(struct mmix_user_entry *entry)
 {
-	copy_user_regs(&entry->regs, &mmix_user_rstack_state(entry->stack)->regs);
+	copy_user_regs(&entry->regs, &mmix_user_rstack_read(entry->stack)->regs);
 	*task_pt_regs(current) = entry->regs;
 }
 

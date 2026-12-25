@@ -115,9 +115,14 @@ static int prepare_return(struct mmix_user_entry *entry)
 		mmix_rstack_domain_end(current->mm, domain);
 	if (!error && (entry->rstack_sync_pending || entry->rstack_query_pending)) {
 		struct mmix_user_rstack *pending = &mmix_user_rstack_state(entry->stack)->pending;
+		size_t count = ARRAY_SIZE(pending->data);
 
-		/* Backing is now authoritative, including a query output that aliases it. */
-		memset(pending, 0, sizeof(*pending));
+		/* The native writer preserves the validated zero tail. */
+		if (entry->ops->write == mmix_user_write)
+			count = pending->count;
+		memset(pending->data, 0, count * sizeof(*pending->data));
+		pending->count = 0;
+		/* Backing is authoritative even when the query output aliases it. */
 		pending->start = state->regs.r_o;
 	}
 	if (!error && entry->rstack_query_pending) {

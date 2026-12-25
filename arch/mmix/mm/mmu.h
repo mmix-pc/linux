@@ -12,7 +12,7 @@
 
 /* CPU-resident state, shared exclusively with that CPU's stackless refill. */
 struct mmix_mmu_state {
-	unsigned long globals[15]; /* Scratch registers 240-254. */
+	unsigned long globals[11]; /* Scratch registers 240-250. */
 	unsigned long busy;
 	unsigned long r_p; /* Interrupted CSWAP state, preserved across refill RMW. */
 	pgd_t *root; /* Local selector for shared kernel tables. */

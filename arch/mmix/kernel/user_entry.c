@@ -191,7 +191,16 @@ static int return_to_user(struct mmix_user_entry *entry)
 	}
 	if (entry->syscall_exit_pending) {
 		entry->syscall_exit_pending = false;
-		mmix_ptrace_publish(entry);
+		/*
+		 * Syscall entry published both frames. With the original capture
+		 * still intact, only the result changed in the private frame.
+		 */
+		if (entry->ops == &native_ops && entry->syscall_result &&
+		    !entry->step_state && !READ_ONCE(current->ptrace) &&
+		    mmix_user_rstack_captured(entry->stack))
+			task_pt_regs(current)->regs[231] = entry->regs.regs[231];
+		else
+			mmix_ptrace_publish(entry);
 		local_irq_enable();
 		/* Deferred results are final; an exit tracer may still replace them. */
 		if (IS_ENABLED(CONFIG_AUDITSYSCALL))

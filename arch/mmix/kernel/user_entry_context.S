@@ -4,6 +4,24 @@
 .text
 #define MMIX_USER_IRQ_MASK 768
 .balign 4
+/*
+ * Only the validated stack window is accessed through positive addresses
+ * while the shadow is active. With 8 KiB pages and ASID zero its aligned
+ * addresses are LDVTS keys with zero permissions. Keep the full flush
+ * when leaving the shadow, before either context resumes.
+ */
+.macro mmix_enter_shadow entry
+	LDOU r250,\entry,USER_SHADOW_BASE
+	LDOU r251,\entry,USER_SHADOW_END
+	SETL r253,8192
+.Linvalidate\@:
+	LDVTS r254,r250,0
+	ADDU r250,r250,r253
+	CMPU r254,r250,r251
+	BNB r254,.Linvalidate\@
+	SYNC 0
+.endm
+
 .globl mmix_user_run
 mmix_user_run:
 	GET r255,rC
@@ -19,7 +37,7 @@ mmix_user_run:
 	MMIX_CPU_PTR r255,MMIX_CPU_VECTOR_SHADOW
 	SETL r254,1
 	STOU r254,r255,0
-	SYNC 6
+	mmix_enter_shadow r231
 	LDOU r255,r231,USER_USER_TOP
 	UNSAVE r255
 	/* Only trusted resident state selects return metadata after UNSAVE. */
@@ -152,7 +170,7 @@ mmix_user_capture_entry:
 	MMIX_CPU_PTR r255,MMIX_CPU_VECTOR_SHADOW
 	SETL r254,1
 	STOU r254,r255,0
-	SYNC 6
+	mmix_enter_shadow r252
 	/* The original request is already in the resident frame. */
 	GET r254,rQ
 	SETMH r253,0xff

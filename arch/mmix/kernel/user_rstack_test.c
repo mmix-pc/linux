@@ -233,6 +233,11 @@ static void user_rstack_validation(struct kunit *test)
 	mmix_user_rstack_set_result(stack, -EINTR);
 	KUNIT_EXPECT_EQ(test, mmix_user_rstack_materialize(stack, discard_write, &written), 0);
 	KUNIT_EXPECT_EQ(test, written, 11UL);
+	mmix_user_rstack_clear_pending(stack);
+	KUNIT_EXPECT_FALSE(test, mmix_user_rstack_captured(stack));
+	KUNIT_EXPECT_EQ(test, s->pending.count, 0ULL);
+	KUNIT_EXPECT_EQ(test, s->pending.start, s->regs.r_o);
+	KUNIT_EXPECT_EQ(test, mmix_user_rstack_validate(s), 0);
 }
 
 static void user_rstack_reuse(struct kunit *test)
@@ -269,6 +274,10 @@ static void user_rstack_reuse(struct kunit *test)
 	KUNIT_EXPECT_EQ(test, mmix_user_rstack_validate(state), 0);
 	KUNIT_ASSERT_EQ(test, mmix_user_rstack_materialize(stack, mmix_user_write, NULL), 0);
 	KUNIT_EXPECT_FALSE(test, mmix_user_rstack_captured(stack));
+	mmix_user_rstack_clear_pending(stack);
+	mmix_user_rstack_set_result(stack, -EFAULT);
+	KUNIT_EXPECT_TRUE(test, mmix_user_rstack_captured(stack));
+	KUNIT_EXPECT_EQ(test, mmix_user_rstack_validate(state), 0);
 	c.r_l = 1;
 	shadow[0] = 42;
 	shadow[1] = 1;

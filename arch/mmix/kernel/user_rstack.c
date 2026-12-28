@@ -9,7 +9,7 @@ struct mmix_user_rstack_state {
 	struct mmix_user_state state;
 	void *shadow;
 	void *continuation;
-	/* A native capture permits only result updates until a mutable borrow. */
+	/* Result updates and draining pending words preserve the captured bank. */
 	enum {
 		MMIX_SNAPSHOT_UNKNOWN,
 		MMIX_SNAPSHOT_CAPTURED,
@@ -125,6 +125,24 @@ const struct mmix_user_state *mmix_user_rstack_read(const struct mmix_user_rstac
 bool mmix_user_rstack_captured(const struct mmix_user_rstack_state *stack)
 {
 	return stack->snapshot == MMIX_SNAPSHOT_CAPTURED;
+}
+
+void mmix_user_rstack_clear_pending(struct mmix_user_rstack_state *stack)
+{
+	struct mmix_user_rstack *pending = &stack->state.pending;
+	size_t count = ARRAY_SIZE(pending->data);
+
+	/*
+	 * Native writeback preserved both zero tails and the register bank.
+	 * Draining the live prefix leaves a valid empty window at rO.
+	 */
+	if (stack->snapshot == MMIX_SNAPSHOT_MATERIALIZED) {
+		count = pending->count;
+		stack->snapshot = MMIX_SNAPSHOT_CAPTURED;
+	}
+	memset(pending->data, 0, count * sizeof(*pending->data));
+	pending->count = 0;
+	pending->start = stack->state.regs.r_o;
 }
 
 void mmix_user_rstack_set_result(struct mmix_user_rstack_state *stack, unsigned long result)

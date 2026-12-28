@@ -113,18 +113,9 @@ static int prepare_return(struct mmix_user_entry *entry)
 	error = mmix_user_rstack_materialize(entry->stack, entry->ops->write, entry->data);
 	if (domain)
 		mmix_rstack_domain_end(current->mm, domain);
-	if (!error && (entry->rstack_sync_pending || entry->rstack_query_pending)) {
-		struct mmix_user_rstack *pending = &mmix_user_rstack_state(entry->stack)->pending;
-		size_t count = ARRAY_SIZE(pending->data);
-
-		/* The native writer preserves the validated zero tail. */
-		if (entry->ops->write == mmix_user_write)
-			count = pending->count;
-		memset(pending->data, 0, count * sizeof(*pending->data));
-		pending->count = 0;
-		/* Backing is authoritative even when the query output aliases it. */
-		pending->start = state->regs.r_o;
-	}
+	/* Backing is authoritative even when the query output aliases it. */
+	if (!error && (entry->rstack_sync_pending || entry->rstack_query_pending))
+		mmix_user_rstack_clear_pending(entry->stack);
 	if (!error && entry->rstack_query_pending) {
 		unsigned long left;
 
@@ -176,7 +167,7 @@ static int prepare_return(struct mmix_user_entry *entry)
 static int return_to_user(struct mmix_user_entry *entry)
 {
 	bool native = entry->ops->write == mmix_user_write && current->thread.rstack_chain;
-	bool regs_published = false;
+	bool regs_published = false, prepared = false;
 	int error;
 
 	if (!native) {
@@ -194,6 +185,7 @@ static int return_to_user(struct mmix_user_entry *entry)
 		error = prepare_return(entry);
 		if (error)
 			return error;
+		prepared = entry->ops == &native_ops && !entry->step_state;
 	}
 	if (entry->syscall_exit_pending) {
 		entry->syscall_exit_pending = false;
@@ -248,6 +240,7 @@ static int return_to_user(struct mmix_user_entry *entry)
 		/* An untraced syscall exit already published this register image. */
 		if (!regs_published)
 			mmix_ptrace_publish(entry);
+		prepared &= regs_published;
 		regs_published = false;
 		error = mmix_signal_pending(entry, false);
 		local_irq_disable();
@@ -257,9 +250,17 @@ static int return_to_user(struct mmix_user_entry *entry)
 		if (!READ_ONCE(current->ptrace) ||
 		    (entry->step_tracer && READ_ONCE(current->parent) != entry->step_tracer))
 			mmix_step_cancel(entry);
-		error = prepare_return(entry);
-		if (error)
-			return error;
+		/*
+		 * A deferred service already built the return image. Tracing,
+		 * resume work or a writable borrow (signal delivery or restart)
+		 * invalidates reuse. Always do the final IRQ-off work check.
+		 */
+		if (!prepared || entry->step_state || !mmix_user_rstack_captured(entry->stack)) {
+			error = prepare_return(entry);
+			if (error)
+				return error;
+		}
+		prepared = false;
 		/* Signal delivery can replace a requested partial return with fresh code. */
 		if (entry->step_state == MMIX_STEP_REPLAY && entry->regs.r_xx >> 63)
 			entry->step_state = MMIX_STEP_REQUESTED;

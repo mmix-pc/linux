@@ -198,8 +198,8 @@ static int return_to_user(struct mmix_user_entry *entry)
 	if (entry->syscall_exit_pending) {
 		entry->syscall_exit_pending = false;
 		/*
-		 * Syscall entry published both frames. With the original capture
-		 * still intact, only the result changed in the private frame.
+		 * With the original capture intact, only the result differs
+		 * from the task frame published at syscall entry.
 		 */
 		if (entry->ops == &native_ops && entry->syscall_result &&
 		    !entry->step_state && !READ_ONCE(current->ptrace) &&
@@ -404,7 +404,7 @@ int mmix_user_dispatch(struct mmix_user_entry *entry)
 	pending = regs->r_q & ((0xffUL << 32) | MMIX_IRQ_EXTERNAL);
 	syscall = (regs->r_xx >> 63) && (u32)regs->r_xx == 0x00010000 &&
 		  !(pending & (0xffUL << 32));
-	/* Native syscall publication fills the bank before any syscall observer. */
+	/* Native syscall entry publishes locals directly from the capture. */
 	if (!syscall || entry->ops != &native_ops)
 		memcpy(regs->regs, state->regs.regs, 230 * sizeof(*regs->regs));
 	breakpoint = (regs->r_xx >> 63) && (u32)regs->r_xx == MMIX_BREAKPOINT_INSN &&

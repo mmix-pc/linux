@@ -61,6 +61,7 @@ int mmix_resume_sigill(u32 insn, const struct user_regs_struct *user);
 int mmix_step_resume(struct mmix_user_entry *entry, u32 insn);
 void mmix_step_complete(struct mmix_user_entry *entry);
 void mmix_step_cancel(struct mmix_user_entry *entry);
+void mmix_ptrace_publish_syscall(struct mmix_user_entry *entry);
 void mmix_ptrace_publish(struct mmix_user_entry *entry);
 int mmix_user_enter(struct mmix_user_rstack_state *stack, const struct mmix_user_entry_ops *ops,
 		    void *data);

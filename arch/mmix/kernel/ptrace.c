@@ -22,9 +22,8 @@ void ptrace_disable(struct task_struct *task)
 }
 
 /* Publish the logical bank without exposing or replacing privileged state. */
-static void copy_user_regs(struct pt_regs *to, const struct user_regs_struct *from)
+static void copy_user_specials(struct pt_regs *to, const struct user_regs_struct *from)
 {
-	memcpy(to->regs, from->regs, sizeof(to->regs));
 	to->pc = from->pc;
 	to->r_g = from->r_g;
 	to->r_l = from->r_l;
@@ -44,10 +43,37 @@ static void copy_user_regs(struct pt_regs *to, const struct user_regs_struct *fr
 	to->r_z = from->r_z;
 }
 
+static void copy_user_regs(struct pt_regs *to, const struct user_regs_struct *from)
+{
+	memcpy(to->regs, from->regs, sizeof(to->regs));
+	copy_user_specials(to, from);
+}
+
 void mmix_ptrace_publish(struct mmix_user_entry *entry)
 {
 	copy_user_regs(&entry->regs, &mmix_user_rstack_read(entry->stack)->regs);
 	*task_pt_regs(current) = entry->regs;
+}
+
+void mmix_ptrace_publish_syscall(struct mmix_user_entry *entry)
+{
+	const struct user_regs_struct *user = &mmix_user_rstack_read(entry->stack)->regs;
+	struct pt_regs *regs = task_pt_regs(current);
+	size_t offset = offsetof(struct pt_regs, pc);
+
+	if (entry->ops->event != mmix_user_syscall || entry->step_state ||
+	    READ_ONCE(current->ptrace) || !mmix_user_rstack_captured(entry->stack)) {
+		mmix_ptrace_publish(entry);
+		return;
+	}
+
+	/*
+	 * Native entry already saved the globals. Locals return via UNSAVE,
+	 * so publish the logical bank directly to the full task frame.
+	 */
+	copy_user_specials(&entry->regs, user);
+	memcpy(regs->regs, user->regs, sizeof(regs->regs));
+	memcpy((char *)regs + offset, (char *)&entry->regs + offset, sizeof(*regs) - offset);
 }
 
 static void commit_state(struct task_struct *target, const struct mmix_user_state *next)

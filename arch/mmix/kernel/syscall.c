@@ -123,7 +123,7 @@ int mmix_user_syscall(struct mmix_user_entry *entry, void *data)
 		return mmix_user_fault(entry, data);
 	/* Every syscall, including nonreturning services, has one entry boundary. */
 	local_irq_enable();
-	mmix_ptrace_publish(entry);
+	mmix_ptrace_publish_syscall(entry);
 	entry->syscall_entry = true;
 	trace = test_syscall_work(SYSCALL_TRACE);
 	if (trace &&

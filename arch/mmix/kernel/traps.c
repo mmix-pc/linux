@@ -43,12 +43,24 @@ int fixup_exception(struct pt_regs *regs)
 	return 1;
 }
 
+/*
+ * SAVE supplies the locals at rO and UNSAVE restores them independently.
+ * Only the globals and trap metadata travel through the resident slot.
+ */
+static void copy_entry_state(struct pt_regs *dst, const struct pt_regs *src)
+{
+	const size_t offset = offsetof(struct pt_regs, regs[MMIX_BOOT_RG]);
+
+	memcpy((char *)dst + offset, (const char *)src + offset,
+	       sizeof(*dst) - offset);
+}
+
 void mmix_exception_prepare(struct mmix_entry_state *entry, struct pt_regs *regs)
 {
 	unsigned long *locals;
 	unsigned long i;
 
-	*regs = entry->regs;
+	copy_entry_state(regs, &entry->regs);
 	/* Ordinary exceptions and IRQs are not syscall stops. */
 	regs->syscall_nr = -1;
 	locals = (void *)regs->r_o;
@@ -60,7 +72,7 @@ void mmix_exception_prepare(struct mmix_entry_state *entry, struct pt_regs *regs
 		regs->pc -= 4;
 	for (i = 0; i < regs->r_l; i++)
 		regs->regs[i] = locals[i];
-	for (; i < 230; i++)
+	for (; i < MMIX_BOOT_RG; i++)
 		regs->regs[i] = 0;
 }
 
@@ -79,7 +91,7 @@ void mmix_exception_finish(struct mmix_entry_state *entry, struct pt_regs *regs)
 		local_flush_tlb_all();
 	}
 	/* Return assembly consumes only the resident slot after UNSAVE. */
-	entry->regs = *regs;
+	copy_entry_state(&entry->regs, regs);
 }
 
 void mmix_exception_dispatch(struct mmix_entry_state *entry, struct pt_regs *regs)

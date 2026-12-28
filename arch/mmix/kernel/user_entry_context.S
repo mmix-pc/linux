@@ -3,6 +3,7 @@
 #include <asm/cpu_local.h>
 .text
 #define MMIX_USER_IRQ_MASK 768
+#define PT_GLOBALS (PT_REGS + 230 * 8)
 .balign 4
 /*
  * Only the validated stack window is accessed through positive addresses
@@ -182,13 +183,16 @@ mmix_user_capture_entry:
 	MMIX_CPU_PTR r252,MMIX_CPU_VECTOR_USER
 	LDOU r252,r252,0
 	STOU r254,r252,USER_USER_TOP
-	/* Detach the complete trap frame before C or nested interrupts. */
+	/*
+	 * SAVE detached the locals into the private shadow. The per-CPU
+	 * frame supplies only the globals and trap metadata from here on.
+	 */
 	MMIX_CPU_PTR r253,MMIX_CPU_VECTOR_ENTRY
-	SETL r254,ENTRY_REGS
+	SETL r254,ENTRY_REGS+PT_GLOBALS
 	ADDU r253,r253,r254
-	SETL r254,USER_REGS
+	SETL r254,USER_REGS+PT_GLOBALS
 	ADDU r252,r252,r254
-	SETL r251,PT_SIZE/8
+	SETL r251,(PT_SIZE-PT_GLOBALS)/8
 .Lcopy_regs:
 	LDOU r250,r253,0
 	STOU r250,r252,0

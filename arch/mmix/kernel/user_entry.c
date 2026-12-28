@@ -151,8 +151,14 @@ static int prepare_return(struct mmix_user_entry *entry)
 	entry->shadow_end = PAGE_ALIGN(top + sizeof(unsigned long));
 	entry->user_top = top;
 	/* Backing writes may have replaced a COW page since the original fault. */
-	if (entry->ops->write == mmix_user_write && mmix_refresh_translation(&entry->regs))
-		return -EFAULT;
+	if (entry->ops->write == mmix_user_write) {
+		int signal = mmix_refresh_translation(&entry->regs);
+
+		if (signal) {
+			entry->fatal_signal = signal;
+			return -EFAULT;
+		}
+	}
 	if (entry->step_state && entry->regs.r_xx >> 32 == 0x03000000UL)
 		entry->regs.r_zz &= ~1UL;
 	/* Native return restores locals from the shadow; stepping keeps a full view. */

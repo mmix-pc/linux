@@ -84,6 +84,13 @@ int mmix_refresh_translation(struct pt_regs *regs)
 	local_irq_disable();
 	signal = complete_translation(current->mm, regs);
 	mmap_read_unlock(current->mm);
+	/*
+	 * A signal handler can restore VMA permissions without populating
+	 * the page. Retry the saved access through the normal fault path,
+	 * which takes a fresh IRQ-masked snapshot after resolving it.
+	 */
+	if (signal)
+		signal = mmix_handle_page_fault(regs, NULL);
 	local_irq_restore(flags);
 	return signal;
 }

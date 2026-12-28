@@ -86,16 +86,28 @@ static const struct mmix_user_entry_ops native_ops = {
 	.write = mmix_user_write,
 };
 
+static void snapshot_rstack_query(struct mmix_rstack_query *query)
+{
+	unsigned long flags;
+
+	spin_lock_irqsave(&current->sighand->siglock, flags);
+	query->chain_id = current->thread.rstack_chain;
+	query->sigmask = current->blocked.sig[0] & ~(sigmask(SIGKILL) | sigmask(SIGSTOP));
+	spin_unlock_irqrestore(&current->sighand->siglock, flags);
+}
+
 static int prepare_return(struct mmix_user_entry *entry)
 {
 	const struct mmix_user_state *state = mmix_user_rstack_read(entry->stack);
 	struct mmix_rstack_domain *domain = NULL;
+	struct mmix_rstack_query query;
 	unsigned long base, top, flags;
 	int error;
 
+	if ((entry->rstack_sync_pending || entry->rstack_query_pending) &&
+	    (entry->ops->write != mmix_user_write || !current->thread.rstack_chain))
+		return -EFAULT;
 	if (entry->rstack_sync_pending) {
-		if (entry->ops->write != mmix_user_write || !current->thread.rstack_chain)
-			return -EFAULT;
 		/* This result is still private; failure below must never return to user. */
 		mmix_user_rstack_set_result(entry->stack, 0);
 	}
@@ -110,6 +122,9 @@ static int prepare_return(struct mmix_user_entry *entry)
 			return PTR_ERR(domain);
 		}
 	}
+	/* Snapshot under the same domain reference, before faultable backing writes. */
+	if (entry->rstack_query_pending)
+		snapshot_rstack_query(&query);
 	error = mmix_user_rstack_materialize(entry->stack, entry->ops->write, entry->data);
 	if (domain)
 		mmix_rstack_domain_end(current->mm, domain);
@@ -120,8 +135,7 @@ static int prepare_return(struct mmix_user_entry *entry)
 		unsigned long left;
 
 		/* Arbitrary output may fault; never hold the owner mutex across this copy. */
-		left = copy_to_user(entry->rstack_query_output, &entry->rstack_query,
-				    sizeof(entry->rstack_query));
+		left = copy_to_user(entry->rstack_query_output, &query, sizeof(query));
 		mmix_user_rstack_set_result(entry->stack, left ? -EFAULT : 0);
 		entry->rstack_query_pending = false;
 	}

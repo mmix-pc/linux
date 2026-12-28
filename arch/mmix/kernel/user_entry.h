@@ -44,7 +44,6 @@ struct mmix_user_entry {
 	bool syscall_result;
 	bool context_gateway;
 	bool syscall_entry, syscall_exit_pending, ptrace_redirect;
-	struct mmix_rstack_query rstack_query;
 	void __user *rstack_query_output;
 	int exit_code;
 	struct mmix_user_capture capture;

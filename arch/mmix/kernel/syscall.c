@@ -19,24 +19,16 @@
 #include "signal.h"
 #include "vfork.h"
 
-static struct mmix_rstack_domain *rstack_syscall_begin(struct mmix_user_entry *entry)
-{
-	const struct mmix_user_state *state;
-
-	if (!current->thread.rstack_chain)
-		return ERR_PTR(-EFAULT);
-	state = mmix_user_rstack_read(entry->stack);
-	if (mmix_user_rstack_validate_owned(entry->stack))
-		return ERR_PTR(-EFAULT);
-	return mmix_rstack_domain_begin(current->mm, current->thread.rstack_chain,
-					state->pending.start,
-					state->pending.count * sizeof(unsigned long));
-}
-
 static long rstack_sync(struct mmix_user_entry *entry)
 {
-	struct mmix_rstack_domain *domain = rstack_syscall_begin(entry);
+	const struct mmix_user_state *state = mmix_user_rstack_read(entry->stack);
+	struct mmix_rstack_domain *domain;
 
+	if (!current->thread.rstack_chain || mmix_user_rstack_validate_owned(entry->stack))
+		return -EFAULT;
+	domain = mmix_rstack_domain_begin(current->mm, current->thread.rstack_chain,
+					  state->pending.start,
+					  state->pending.count * sizeof(unsigned long));
 	if (IS_ERR(domain))
 		return PTR_ERR(domain);
 	mmix_rstack_domain_end(current->mm, domain);
@@ -46,23 +38,13 @@ static long rstack_sync(struct mmix_user_entry *entry)
 
 static long rstack_query(struct mmix_user_entry *entry, unsigned long output)
 {
-	struct mmix_rstack_query *query = &entry->rstack_query;
-	struct mmix_rstack_domain *domain;
-	unsigned long flags;
-
 	if (output & 7)
 		return -EINVAL;
-	if (!access_ok((void __user *)output, sizeof(*query)))
+	if (!access_ok((void __user *)output, sizeof(struct mmix_rstack_query)) ||
+	    !current->thread.rstack_chain)
 		return -EFAULT;
-	domain = rstack_syscall_begin(entry);
-	if (IS_ERR(domain))
-		return PTR_ERR(domain);
-	spin_lock_irqsave(&current->sighand->siglock, flags);
-	query->chain_id = current->thread.rstack_chain;
-	query->sigmask = current->blocked.sig[0] & ~(sigmask(SIGKILL) | sigmask(SIGSTOP));
-	spin_unlock_irqrestore(&current->sighand->siglock, flags);
-	mmix_rstack_domain_end(current->mm, domain);
-	/* Copy after materialization, including when output aliases pending backing. */
+
+	/* Return preparation samples the chain and mask under the writeback lock. */
 	entry->rstack_query_output = (void __user *)output;
 	entry->rstack_query_pending = true;
 	return 0;

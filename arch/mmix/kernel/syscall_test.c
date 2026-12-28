@@ -23,13 +23,22 @@
 #define DATA (8UL << 20)
 #define MAPPING (10UL << 20)
 
+enum service_fault {
+	NO_FAULT,
+	WRITE_FAULT,
+	PARTIAL_WRITE,
+	DROP_DOMAIN,
+	BAD_PENDING,
+};
+
 struct syscall_test {
 	struct kunit *test;
 	struct mm_struct *mm;
 	struct mmix_user_rstack_state *stack;
 	struct user_regs_struct before;
 	bool deep, sync, inject_pending;
-	unsigned int fault;
+	enum service_fault fault;
+	unsigned long fault_nr;
 	unsigned long base;
 	u64 chain;
 	unsigned int stops;
@@ -75,17 +84,17 @@ static int observe_syscall(struct mmix_user_entry *entry, void *data)
 			state->pending.data[1] = 0xabcdef;
 		}
 		error = mmix_user_syscall(entry, NULL);
-		if (t->fault == 4)
+		if (t->fault && nr == __NR_mmix_rstack_query)
 			KUNIT_EXPECT_TRUE(t->test, entry->rstack_query_pending);
-		if (t->fault == 1 || t->fault == 2 || t->fault == 4) {
-			mmix_user_rstack_write_limit(t->fault == 2 ? 8 : 0);
-		} else if (t->fault == 3) {
+		if (t->fault == WRITE_FAULT || t->fault == PARTIAL_WRITE) {
+			mmix_user_rstack_write_limit(t->fault == PARTIAL_WRITE ? 8 : 0);
+		} else if (t->fault == DROP_DOMAIN) {
 			local_irq_enable();
 			KUNIT_EXPECT_EQ(t->test,
 					mmix_rstack_domain_release(current->mm, t->chain), 0);
 			local_irq_disable();
 		}
-		if (t->fault == 5)
+		if (t->fault == BAD_PENDING)
 			state->pending.count++;
 		if (nr == __NR_mmix_rstack_sync)
 			KUNIT_EXPECT_TRUE(t->test, entry->rstack_sync_pending);
@@ -383,26 +392,26 @@ static void deep_sleeping_calls_case(struct kunit *test)
 	syscall_test_exit(test);
 }
 
-static int sync_fault_child(void *data)
+static int service_fault_child(void *data)
 {
 	struct syscall_test *t = data;
 
 	current->thread.rstack_chain = t->chain;
-	call_user(t, t->fault == 4 ? __NR_mmix_rstack_query : __NR_mmix_rstack_sync,
-		  DATA, 2, 3, 4, 5, 6);
+	call_user(t, t->fault_nr, DATA, 2, 3, 4, 5, 6);
 	return 99;
 }
 
 static void rstack_services_case(struct kunit *test)
 {
+	static const unsigned long services[] = { __NR_mmix_rstack_sync, __NR_mmix_rstack_query };
 	struct syscall_test *t;
 	struct mmix_rstack_query query;
 	struct mmix_user_state *state;
 	sigset_t old_mask = current->blocked, mask;
 	u64 old_chain = current->thread.rstack_chain;
 	__sighandler_t handler = current->sighand->action[SIGCHLD - 1].sa.sa_handler;
-	struct kernel_clone_args args = { .fn = sync_fault_child, .exit_signal = SIGCHLD };
-	unsigned int i;
+	struct kernel_clone_args args = { .fn = service_fault_child, .exit_signal = SIGCHLD };
+	unsigned int i, fatal = 0;
 	int error, status;
 	pid_t child;
 
@@ -449,20 +458,24 @@ static void rstack_services_case(struct kunit *test)
 	KUNIT_EXPECT_EQ(test, query.sigmask, (u64)sigmask(SIGUSR1));
 	args.fn_arg = t;
 	kernel_sigaction(SIGCHLD, SIG_DFL);
-	for (i = 1; i <= 5; i++) {
-		t->fault = i;
-		child = kernel_clone(&args);
-		KUNIT_EXPECT_GT(test, child, 0);
-		if (child > 0) {
-			status = 0;
-			KUNIT_EXPECT_EQ(test, kernel_wait(child, &status), child);
-			KUNIT_EXPECT_EQ(test, status, SIGSEGV);
-			KUNIT_EXPECT_EQ(test, t->stops, 1U);
+	for (i = 0; i < ARRAY_SIZE(services); i++) {
+		t->fault_nr = services[i];
+		for (t->fault = WRITE_FAULT; t->fault <= BAD_PENDING; t->fault++) {
+			child = kernel_clone(&args);
+			KUNIT_EXPECT_GT(test, child, 0);
+			if (child > 0) {
+				status = 0;
+				KUNIT_EXPECT_EQ(test, kernel_wait(child, &status), child);
+				KUNIT_EXPECT_EQ(test, status, SIGSEGV);
+				KUNIT_EXPECT_EQ(test, t->stops, 1U);
+				if (status == SIGSEGV && t->stops == 1)
+					fatal++;
+			}
+			mmix_user_rstack_write_limit(-1);
 		}
-		mmix_user_rstack_write_limit(-1);
 	}
 	kernel_sigaction(SIGCHLD, handler);
-	t->fault = 0;
+	t->fault = NO_FAULT;
 	t->inject_pending = false;
 	t->deep = true;
 	t->sync = true;
@@ -477,7 +490,7 @@ static void rstack_services_case(struct kunit *test)
 	KUNIT_EXPECT_EQ(test, mmix_user_enter(t->stack, &test_ops, t), 0);
 	KUNIT_EXPECT_EQ(test, t->stops, 20U);
 	KUNIT_EXPECT_EQ(test, t->result, 0x1234L);
-	kunit_info(test, "MMIX_RSTACK sync=20 query=ok alias=ok fatal=5 preserved=ok\n");
+	kunit_info(test, "MMIX_RSTACK sync=20 query=ok alias=ok fatal=%u preserved=ok\n", fatal);
 out:
 	set_current_blocked(&old_mask);
 	current->thread.rstack_chain = old_chain;

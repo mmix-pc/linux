@@ -80,13 +80,9 @@ static int mmix_timer_next_event(unsigned long delta, struct clock_event_device 
 	if (err)
 		return err;
 	iowrite64be(deadline, timer->context + MMIX_TIMER_COMPARE);
+	/* Enabling an elapsed comparator latches the interrupt immediately. */
 	iowrite64be(MMIX_TIMER_ENABLE | MMIX_TIMER_IRQ_ENABLE,
 		    timer->context + MMIX_TIMER_CONTROL);
-	/* Let clockevents retry an event whose programming window was missed. */
-	if (ioread64be(timer->counter) >= deadline) {
-		mmix_timer_shutdown(event);
-		return -ETIME;
-	}
 	return 0;
 }
 
@@ -161,12 +157,7 @@ int mmix_timer_test_mask(struct mmix_timer_mask_result *result)
 	/* The suite runs on CPU0; other CPUs' timer IRQs remain enabled. */
 	before = boot_timer.interrupts;
 	chip->irq_mask(data);
-	/* Host scheduling may expire the comparator while it is programmed. */
-	for (i = 0; i < 8; i++) {
-		err = mmix_timer_next_event(5000000, &boot_timer.event);
-		if (err != -ETIME)
-			break;
-	}
+	err = mmix_timer_next_event(5000000, &boot_timer.event);
 	local_irq_restore(flags);
 	start = ioread64be(boot_timer.counter);
 	for (i = 0; i < 2000000 &&

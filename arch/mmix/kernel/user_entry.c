@@ -96,6 +96,29 @@ static void snapshot_rstack_query(struct mmix_rstack_query *query)
 	spin_unlock_irqrestore(&current->sighand->siglock, flags);
 }
 
+static bool admit_guarded_syscall(struct mmix_user_entry *entry)
+{
+	unsigned long *r = entry->regs.regs;
+	unsigned long nr = r[237] & ~MMIX_SYSCALL_GUARD;
+	struct mmix_rstack_query query;
+
+	/* Leave unsupported numbers and the context gateway to normal policy. */
+	if (entry->ops != &native_ops || entry->context_gateway || !mmix_syscall_guardable(nr))
+		return true;
+
+	snapshot_rstack_query(&query);
+	if (!query.chain_id || r[239] != query.chain_id || (r[240] & query.sigmask)) {
+		r[231] = -MMIX_SYSCALL_GUARD_MISS;
+		mmix_user_rstack_set_result(entry->stack, r[231]);
+		return false;
+	}
+
+	/* Direct publication uses entry globals, full publication uses the capture. */
+	r[237] = nr;
+	mmix_user_rstack_set_syscall(entry->stack, nr);
+	return true;
+}
+
 static int prepare_return(struct mmix_user_entry *entry)
 {
 	const struct mmix_user_state *state = mmix_user_rstack_read(entry->stack);
@@ -469,6 +492,9 @@ int mmix_user_dispatch(struct mmix_user_entry *entry)
 		entry->event = MMIX_USER_FAULT;
 		if (syscall) {
 			entry->event = MMIX_USER_SYSCALL;
+			if (unlikely(regs->regs[237] & MMIX_SYSCALL_GUARD) &&
+			    !admit_guarded_syscall(entry))
+				goto return_work;
 			regs->syscall_nr = regs->regs[237];
 			memcpy(regs->syscall_args, regs->regs + 231, sizeof(regs->syscall_args));
 		} else {

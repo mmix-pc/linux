@@ -9,7 +9,7 @@ struct mmix_user_rstack_state {
 	struct mmix_user_state state;
 	void *shadow;
 	void *continuation;
-	/* Result updates and draining pending words preserve the captured bank. */
+	/* Syscall number/result updates and draining pending words preserve validity. */
 	enum {
 		MMIX_SNAPSHOT_UNKNOWN,
 		MMIX_SNAPSHOT_CAPTURED,
@@ -143,6 +143,11 @@ void mmix_user_rstack_clear_pending(struct mmix_user_rstack_state *stack)
 	memset(pending->data, 0, count * sizeof(*pending->data));
 	pending->count = 0;
 	pending->start = stack->state.regs.r_o;
+}
+
+void mmix_user_rstack_set_syscall(struct mmix_user_rstack_state *stack, unsigned long nr)
+{
+	stack->state.regs.regs[237] = nr;
 }
 
 void mmix_user_rstack_set_result(struct mmix_user_rstack_state *stack, unsigned long result)

@@ -92,6 +92,15 @@ static const syscall_fn syscall_table[__NR_syscalls] = {
 #include <asm/syscall_table_64.h>
 };
 
+bool mmix_syscall_guardable(unsigned long nr)
+{
+	/* Holes and services handled outside the table use sys_ni_syscall. */
+	if (nr >= ARRAY_SIZE(syscall_table) || nr == __NR_restart_syscall)
+		return false;
+	return syscall_table[array_index_nospec(nr, ARRAY_SIZE(syscall_table))] !=
+		(void *)sys_ni_syscall;
+}
+
 int mmix_user_syscall(struct mmix_user_entry *entry, void *data)
 {
 	struct pt_regs *regs = &entry->regs;

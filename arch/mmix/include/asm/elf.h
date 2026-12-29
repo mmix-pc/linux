@@ -4,12 +4,14 @@
 
 #include <asm/ptrace.h>
 #include <asm/page.h>
+#include <uapi/asm/rstack.h>
 
 #define ELF_ARCH EM_MMIX
 #define ELF_CLASS ELFCLASS64
 #define ELF_DATA ELFDATA2MSB
 #define ELF_EXEC_PAGESIZE PAGE_SIZE
 #define ELF_HWCAP 0
+#define ELF_HWCAP2 MMIX_HWCAP2_GUARDED_SYSCALL
 #define ARCH_DLINFO                                       \
 	do {                                              \
 		NEW_AUX_ENT(AT_MINSIGSTKSZ, MINSIGSTKSZ); \

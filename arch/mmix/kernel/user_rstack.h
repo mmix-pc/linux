@@ -28,8 +28,9 @@ void mmix_user_rstack_free(struct mmix_user_rstack_state **owner);
 struct mmix_user_rstack_state *mmix_user_rstack_dup(const struct mmix_user_rstack_state *source);
 /* Access only while the owner is quiescent on a trusted kernel stack. */
 const struct mmix_user_state *mmix_user_rstack_read(const struct mmix_user_rstack_state *stack);
-/* Only r231 may differ in the captured register bank. */
+/* Updating r231 or consuming the syscall tag preserves both zero tails. */
 bool mmix_user_rstack_captured(const struct mmix_user_rstack_state *stack);
+void mmix_user_rstack_set_syscall(struct mmix_user_rstack_state *stack, unsigned long nr);
 /* Drain a successfully materialized sync or query before copying its result. */
 void mmix_user_rstack_clear_pending(struct mmix_user_rstack_state *stack);
 void mmix_user_rstack_set_result(struct mmix_user_rstack_state *stack, unsigned long result);

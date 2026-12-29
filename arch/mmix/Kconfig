@@ -77,6 +77,16 @@ config NR_CPUS
 	range 2 64
 	default 4
 
+config MMIX_SECONDARY_TIMEOUT
+	int "Secondary CPU preparation inactivity timeout in seconds"
+	range 1 3600
+	default 5
+	help
+	  Limit how long early boot waits without a new secondary handoff
+	  or parked snapshot. If preparation fails, the same interval applies
+	  independently to progress in stopping the claimed CPUs. Increase
+	  this on hosts that may deschedule virtual CPUs for long periods.
+
 source "kernel/Kconfig.hz"
 
 config HOTPLUG_CPU

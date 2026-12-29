@@ -6,6 +6,7 @@
 #include <linux/irq.h>
 #include <linux/iopoll.h>
 #include <linux/suspend.h>
+#include <linux/sched/clock.h>
 #include "process.h"
 #include <asm/tlbflush.h>
 #include <linux/init_task.h>
@@ -79,62 +80,177 @@ void __noreturn mmix_secondary_park(void)
 		cpu_relax();
 }
 
+static void __init release_secondary(unsigned int cpu, const struct mmix_boot_info *info)
+{
+	struct mmix_secondary_boot *boot = &mmix_secondary_boot[cpu];
+	struct mmix_cpu_state *state = &mmix_cpu_states[cpu];
+	unsigned long *seed = secondary_rstack[cpu];
+	unsigned int top = 1 + 256 - MMIX_BOOT_RG + 12;
+
+	state->mmu.root = init_mm.pgd;
+	state->mmu.ram_end = info->ram_size;
+	boot->root = (unsigned long)init_mm.pgd;
+	boot->ram_end = info->ram_size;
+	boot->vector = (unsigned long)mmix_cpu_vectors + cpu * MMIX_CPU_VECTOR_SIZE;
+	boot->r_c = __pa(state->continuation) | 6;
+	seed[1 + 254 - MMIX_BOOT_RG] = (unsigned long)secondary_stacks[cpu] +
+		MMIX_BOOT_STACK_SIZE;
+	seed[top] = (unsigned long)MMIX_BOOT_RG << 56;
+	boot->seed = (unsigned long)&seed[top];
+	/* Publish stacks, roots and locator before the secondary's acquire. */
+	smp_store_release(&boot->release, 1);
+}
+
+static bool __init valid_snapshot(unsigned int cpu)
+{
+	struct mmix_secondary_boot *boot = &mmix_secondary_boot[cpu];
+	struct mmix_cpu_state *state = &mmix_cpu_states[cpu];
+	unsigned long *seed = secondary_rstack[cpu];
+
+	return boot->r_t == boot->vector && boot->r_v == MMIX_RV_SOFTWARE &&
+	       boot->r_tt == (unsigned long)mmix_secondary_fault &&
+	       boot->r_c == (__pa(state->continuation) | 6) &&
+	       boot->r_o >= (unsigned long)seed &&
+	       boot->r_o < (unsigned long)seed + MMIX_BOOT_RSTACK_SIZE &&
+	       boot->r_s >= (unsigned long)seed &&
+	       boot->r_s < (unsigned long)seed + MMIX_BOOT_RSTACK_SIZE &&
+	       boot->sp >= (unsigned long)secondary_stacks[cpu] &&
+	       boot->sp <= (unsigned long)secondary_stacks[cpu] + MMIX_BOOT_STACK_SIZE;
+}
+
+static void request_stop(void)
+{
+	unsigned int cpu;
+
+	/* Every barrier and parked CPU polls this permanent release record. */
+	smp_store_release(&mmix_secondary_abort, 1);
+	for (cpu = 0; cpu < CONFIG_NR_CPUS; cpu++)
+		if (cpu != mmix_cpu_id())
+			mmix_ipi_send_stop(cpu);
+	mmix_ipi_cpu_retire();
+}
+
+static bool secondary_stopped(unsigned int cpu)
+{
+	/* Acquire the terminal state after the peer retires its work. */
+	unsigned long status = smp_load_acquire(&mmix_secondary_boot[cpu].status);
+
+	return status == MMIX_SECONDARY_STOPPED || status == MMIX_SECONDARY_FAILED;
+}
+
+struct secondary_watchdog {
+	u64 progress;
+	u64 last;
+	unsigned int stalled;
+	bool expired;
+};
+
+/*
+ * time_init() has registered the MMIX counter before generic timekeeping
+ * switches away from jiffies. Only a new handoff or acknowledgment buys
+ * another interval. Give every slot a final scan after the deadline.
+ */
+static bool __init secondary_timeout(struct secondary_watchdog *watch, bool advanced)
+{
+	const u64 timeout = CONFIG_MMIX_SECONDARY_TIMEOUT * NSEC_PER_SEC;
+	u64 now = sched_clock();
+
+	if (!advanced && watch->expired)
+		return true;
+	if (advanced) {
+		watch->progress = now;
+		watch->stalled = 0;
+		watch->expired = false;
+	} else {
+		/* A frozen counter must not strand the boot CPU. */
+		watch->stalled = now == watch->last ? watch->stalled + 1 : 0;
+		watch->expired = now - watch->progress >= timeout || watch->stalled >= 1000000;
+		cpu_relax();
+	}
+	watch->last = now;
+	return false;
+}
+
+static void __init stop_boot_secondaries(void)
+{
+	struct secondary_watchdog watch = {};
+	unsigned long pending = 0;
+	unsigned int cpu;
+
+	request_stop();
+	for (cpu = 1; cpu < CONFIG_NR_CPUS; cpu++)
+		if (READ_ONCE(mmix_secondary_boot[cpu].claim))
+			pending |= BIT(cpu);
+
+	watch.progress = sched_clock();
+	while (pending) {
+		unsigned long before = pending;
+
+		for_each_set_bit(cpu, &pending, CONFIG_NR_CPUS)
+			if (secondary_stopped(cpu))
+				pending &= ~BIT(cpu);
+		if (secondary_timeout(&watch, before != pending))
+			break;
+	}
+	for_each_set_bit(cpu, &pending, CONFIG_NR_CPUS)
+		pr_emerg("MMIX: CPU %u early stop timed out\n", cpu);
+}
+
 void __init smp_prepare_cpus(unsigned int max_cpus)
 {
 	const struct mmix_boot_info *info = mmix_get_boot_info();
-	unsigned int cpu, attempt;
+	struct secondary_watchdog watch = {};
+	unsigned long pending = GENMASK(info->nr_cpus - 1, 0) & ~BIT(0);
+	unsigned int cpu;
 
-	for (cpu = 1; cpu < info->nr_cpus; cpu++) {
-		struct mmix_secondary_boot *boot = &mmix_secondary_boot[cpu];
-		struct mmix_cpu_state *state = &mmix_cpu_states[cpu];
-		unsigned long *seed = secondary_rstack[cpu];
-		unsigned int top = 1 + 256 - MMIX_BOOT_RG + 12;
+	watch.progress = sched_clock();
+	while (pending) {
+		bool advanced = false;
 
-		for (attempt = 0; attempt < 1000000; attempt++) {
-			/* Acquire the raw handoff published by entry assembly's SYNC 3. */
-			if (smp_load_acquire(&boot->status) != MMIX_SECONDARY_WAITING)
-				break;
-			cpu_relax();
+		/* Release each validated peer without waiting for earlier IDs. */
+		for (cpu = 1; cpu < info->nr_cpus; cpu++) {
+			struct mmix_secondary_boot *boot = &mmix_secondary_boot[cpu];
+			unsigned long status;
+
+			/* Acquire the loader handoff or the complete parked snapshot. */
+			status = smp_load_acquire(&boot->status);
+
+			if (READ_ONCE(mmix_secondary_abort))
+				goto fail;
+			if (!boot->release) {
+				if (status == MMIX_SECONDARY_WAITING)
+					continue;
+				if (status != MMIX_SECONDARY_ENTERED || boot->fdt != info->fdt ||
+				    boot->loader_rs != info->loader_stack[cpu])
+					goto fail;
+				release_secondary(cpu, info);
+			} else if (pending & BIT(cpu)) {
+				if (status == MMIX_SECONDARY_ENTERED)
+					continue;
+				if (status != MMIX_SECONDARY_PARKED || !valid_snapshot(cpu))
+					goto fail;
+				pending &= ~BIT(cpu);
+			} else {
+				if (status != MMIX_SECONDARY_PARKED)
+					goto fail;
+				continue;
+			}
+			advanced = true;
 		}
-		if (READ_ONCE(mmix_secondary_abort) ||
-		    READ_ONCE(boot->status) != MMIX_SECONDARY_ENTERED ||
-		    boot->fdt != info->fdt || boot->loader_rs != info->loader_stack[cpu])
+		if (secondary_timeout(&watch, advanced)) {
+			cpu = __ffs(pending);
 			goto fail;
-		state->mmu.root = init_mm.pgd;
-		state->mmu.ram_end = info->ram_size;
-		boot->root = (unsigned long)init_mm.pgd;
-		boot->ram_end = info->ram_size;
-		boot->vector = (unsigned long)mmix_cpu_vectors + cpu * MMIX_CPU_VECTOR_SIZE;
-		boot->r_c = __pa(state->continuation) | 6;
-		seed[1 + 254 - MMIX_BOOT_RG] = (unsigned long)secondary_stacks[cpu] +
-			MMIX_BOOT_STACK_SIZE;
-		seed[top] = (unsigned long)MMIX_BOOT_RG << 56;
-		boot->seed = (unsigned long)&seed[top];
-		/* Publish stacks, roots and locator before the secondary's acquire. */
-		smp_store_release(&boot->release, 1);
-		for (attempt = 0; attempt < 1000000; attempt++) {
-			/* Acquire the secondary's complete snapshot before validating it. */
-			if (smp_load_acquire(&boot->status) != MMIX_SECONDARY_ENTERED)
-				break;
-			cpu_relax();
 		}
-		if (READ_ONCE(mmix_secondary_abort) ||
-		    READ_ONCE(boot->status) != MMIX_SECONDARY_PARKED ||
-		    boot->r_t != boot->vector || boot->r_v != MMIX_RV_SOFTWARE ||
-		    boot->r_tt != (unsigned long)mmix_secondary_fault ||
-		    boot->r_c != (__pa(state->continuation) | 6) ||
-		    boot->r_o < (unsigned long)seed ||
-		    boot->r_o >= (unsigned long)seed + MMIX_BOOT_RSTACK_SIZE ||
-		    boot->r_s < (unsigned long)seed ||
-		    boot->r_s >= (unsigned long)seed + MMIX_BOOT_RSTACK_SIZE ||
-		    boot->sp < (unsigned long)secondary_stacks[cpu] ||
-		    boot->sp > (unsigned long)secondary_stacks[cpu] + MMIX_BOOT_STACK_SIZE)
-			goto fail;
-		pr_info("MMIX: CPU %u prepared and parked (offline)\n", cpu);
 	}
+	for (cpu = 1; cpu < info->nr_cpus; cpu++)
+		pr_info("MMIX: CPU %u prepared and parked (offline)\n", cpu);
 	return;
 fail:
-	mmix_smp_stop();
+	for (unsigned int i = 1; i < info->nr_cpus; i++)
+		pr_err("MMIX: CPU %u status=%lu release=%lu abort=%lu\n", i,
+		       READ_ONCE(mmix_secondary_boot[i].status),
+		       READ_ONCE(mmix_secondary_boot[i].release), READ_ONCE(mmix_secondary_abort));
+	stop_boot_secondaries();
 	panic("MMIX: secondary CPU %u startup failed", cpu);
 }
 
@@ -292,21 +408,14 @@ void mmix_smp_stop(void)
 {
 	unsigned int cpu, attempt;
 
-	/* Every barrier and parked CPU polls this permanent release record. */
-	smp_store_release(&mmix_secondary_abort, 1);
-	for (cpu = 0; cpu < CONFIG_NR_CPUS; cpu++)
-		if (cpu != mmix_cpu_id())
-			mmix_ipi_send_stop(cpu);
-	mmix_ipi_cpu_retire();
+	/* Panic and suspend paths cannot depend on a running clock. */
+	request_stop();
 	for (cpu = 0; cpu < CONFIG_NR_CPUS; cpu++) {
 		if (cpu == mmix_cpu_id() ||
 		    (!READ_ONCE(mmix_secondary_boot[cpu].claim) && !cpu_online(cpu)))
 			continue;
 		for (attempt = 0; attempt < 1000000; attempt++) {
-			/* Acquire the terminal acknowledgement before accepting the stop. */
-			unsigned long status = smp_load_acquire(&mmix_secondary_boot[cpu].status);
-
-			if (status == MMIX_SECONDARY_STOPPED || status == MMIX_SECONDARY_FAILED)
+			if (secondary_stopped(cpu))
 				break;
 			cpu_relax();
 		}

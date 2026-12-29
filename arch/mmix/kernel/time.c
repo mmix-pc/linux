@@ -144,7 +144,7 @@ int mmix_timer_test_mask(struct mmix_timer_mask_result *result)
 	struct irq_data *data = irq_get_irq_data(boot_timer.event.irq);
 	struct irq_chip *chip;
 	unsigned long flags, before, claims, completions;
-	u64 start;
+	u64 start, elapsed;
 	unsigned int i;
 	int err;
 
@@ -160,9 +160,20 @@ int mmix_timer_test_mask(struct mmix_timer_mask_result *result)
 	err = mmix_timer_next_event(5000000, &boot_timer.event);
 	local_irq_restore(flags);
 	start = ioread64be(boot_timer.counter);
-	for (i = 0; i < 2000000 &&
-	     ioread64be(boot_timer.counter) - start < 10000000; i++)
+	/*
+	 * Keep the source masked for at least 10 ms. The virtual counter
+	 * can pass COMPARE before the device callback latches pending.
+	 * Bound this test by one second and guard against a stalled counter.
+	 */
+	for (i = 0; i < 2000000; i++) {
+		elapsed = ioread64be(boot_timer.counter) - start;
+		if (elapsed >= NSEC_PER_SEC)
+			break;
+		if (elapsed >= 10 * NSEC_PER_MSEC &&
+		    (ioread64be(boot_timer.context + MMIX_TIMER_STATUS) & MMIX_TIMER_PENDING))
+			break;
 		cpu_relax();
+	}
 	local_irq_save(flags);
 	result->pending = ioread64be(boot_timer.context + MMIX_TIMER_STATUS);
 	result->masked_irqs = boot_timer.interrupts - before;
@@ -178,6 +189,9 @@ int mmix_timer_test_mask(struct mmix_timer_mask_result *result)
 	result->claims -= claims;
 	result->completions -= completions;
 	local_irq_restore(flags);
+	if (elapsed >= 100 * NSEC_PER_MSEC)
+		pr_info("MMIX: masked timer pending=%lu after %llu ns\n",
+			result->pending, elapsed);
 	/* Leave the generic tick armed even if the diagnostic attempt failed. */
 	if (mmix_timer_test_reprogram())
 		err = -EINVAL;

@@ -4,6 +4,7 @@
 .text
 #define MMIX_USER_IRQ_MASK 768
 #define PT_GLOBALS (PT_REGS + 230 * 8)
+#define PT_COPY_WORDS ((PT_SIZE - PT_GLOBALS) / 8)
 .balign 4
 /*
  * Only the validated stack window is accessed through positive addresses
@@ -122,6 +123,16 @@ mmix_user_run:
 	ORL r255,MMIX_USER_IRQ_MASK
 	RESUME 1
 
+/* Copy consecutive octas without advancing either frame pointer. */
+.macro mmix_copy_regs count
+	.set .Loffset\@,0
+	.rept \count
+	LDOU r250,r253,.Loffset\@
+	STOU r250,r252,.Loffset\@
+	.set .Loffset\@,.Loffset\@+8
+	.endr
+.endm
+
 .globl mmix_user_capture_entry
 mmix_user_capture_entry:
 	MMIX_CPU_PTR r252,MMIX_CPU_VECTOR_USER
@@ -192,14 +203,14 @@ mmix_user_capture_entry:
 	ADDU r253,r253,r254
 	SETL r254,USER_REGS+PT_GLOBALS
 	ADDU r252,r252,r254
-	SETL r251,(PT_SIZE-PT_GLOBALS)/8
+	SETL r251,PT_COPY_WORDS/8
 .Lcopy_regs:
-	LDOU r250,r253,0
-	STOU r250,r252,0
-	ADDU r253,r253,8
-	ADDU r252,r252,8
+	mmix_copy_regs 8
+	ADDU r253,r253,64
+	ADDU r252,r252,64
 	SUBU r251,r251,1
 	BNZB r251,.Lcopy_regs
+	mmix_copy_regs (PT_COPY_WORDS & 7)
 	JMP .Lkernel_restore
 
 .globl mmix_user_invalid_entry

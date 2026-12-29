@@ -42,6 +42,7 @@ static void user_access(struct kunit *test)
 	unsigned long value, left;
 	unsigned long edge = DATA + PAGE_SIZE - 16;
 	unsigned int i;
+	int byte, err;
 
 	KUNIT_ASSERT_NOT_NULL(test, mm);
 	if (map_region(DATA, PAGE_SIZE, PROT_READ | PROT_WRITE) != DATA) {
@@ -55,6 +56,12 @@ static void user_access(struct kunit *test)
 	KUNIT_EXPECT_EQ(test, put_user(0x123456789abcdef0UL, (unsigned long __user *)DATA), 0);
 	KUNIT_EXPECT_EQ(test, get_user(value, (unsigned long __user *)DATA), 0);
 	KUNIT_EXPECT_EQ(test, value, 0x123456789abcdef0UL);
+	KUNIT_EXPECT_EQ(test, get_user(byte, (u8 __user *)(DATA + 7)), 0);
+	KUNIT_EXPECT_EQ(test, byte, 0xf0);
+	KUNIT_EXPECT_EQ(test, get_user(byte, (s8 __user *)(DATA + 7)), 0);
+	KUNIT_EXPECT_EQ(test, byte, -16);
+	KUNIT_EXPECT_EQ(test, get_user(byte, (u8 __user *)(DATA + PAGE_SIZE)), -EFAULT);
+	KUNIT_EXPECT_EQ(test, byte, 0);
 	left = copy_to_user((void __user *)edge, source, sizeof(source));
 	KUNIT_EXPECT_EQ(test, left, 16UL);
 	memset(result, 0xff, sizeof(result));
@@ -84,9 +91,13 @@ static void user_access(struct kunit *test)
 	/* Fault-disabled demand access must fail instead of sleeping or mapping. */
 	KUNIT_EXPECT_EQ(test, map_region(DATA + 4 * PAGE_SIZE, PAGE_SIZE, PROT_READ | PROT_WRITE),
 			DATA + 4 * PAGE_SIZE);
+	byte = -1;
 	pagefault_disable();
+	err = __get_user(byte, (u8 __user *)(DATA + 4 * PAGE_SIZE));
 	left = raw_copy_to_user((void __user *)(DATA + 4 * PAGE_SIZE), source, 1);
 	pagefault_enable();
+	KUNIT_EXPECT_EQ(test, err, -EFAULT);
+	KUNIT_EXPECT_EQ(test, byte, 0);
 	KUNIT_EXPECT_EQ(test, left, 1UL);
 	KUNIT_EXPECT_EQ(test, copy_to_user((void __user *)(DATA + 4 * PAGE_SIZE), source, 1), 0UL);
 	kunit_info(test, "MMIX_FAULT demand=ok partial=16 scalar_zero=ok disabled=ok\n");

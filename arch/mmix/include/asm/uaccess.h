@@ -17,9 +17,33 @@ unsigned long __clear_user(void __user *to, unsigned long size);
 int mmix_user_load32(const u32 __user *from, u32 *value);
 int mmix_user_store32(u32 __user *to, const u32 *value);
 
+#ifdef CONFIG_CC_HAS_ASM_GOTO_OUTPUT
+/* Load exactly the requested byte and leave no partial value on fault. */
+static __always_inline int mmix_read_user_byte(const void __user *ptr, u8 *value)
+{
+	unsigned long byte;
+
+	asm_goto_output("1: LDBU %0,%1,0\n\t"
+			".pushsection __ex_table,\"a\"\n\t"
+			".balign 8\n\t"
+			".quad 1b,%l[fault]\n\t"
+			".popsection"
+			: "=r" (byte) : "r" (ptr) : "memory" : fault);
+	*value = byte;
+	return 0;
+fault:
+	*value = 0;
+	return -EFAULT;
+}
+#endif
+
 /* A failed scalar read must not expose a partially copied value. */
 static inline int __get_user_fn(size_t size, const void __user *ptr, void *value)
 {
+#ifdef CONFIG_CC_HAS_ASM_GOTO_OUTPUT
+	if (size == sizeof(u8))
+		return mmix_read_user_byte(ptr, value);
+#endif
 	if (size == sizeof(u32) && !((unsigned long)ptr & 3))
 		return mmix_user_load32(ptr, value);
 	if (!raw_copy_from_user(value, ptr, size))

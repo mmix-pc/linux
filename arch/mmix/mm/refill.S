@@ -122,11 +122,11 @@ mmix_refill:
 	BNZ r240,.Lfatal
 	AND r240,r242,r245
 	BZ r240,.Lfatal
-	AND r240,r242,7
-	BZ r240,.Lfatal
 	AND r240,r242,r244
 	CMPU r240,r240,r243
 	BNN r240,.Lfatal
+	AND r240,r242,7
+	BZ r240,.Lnoaccess
 	/* Keep the original leaf for rP and the physical address/permission bits. */
 	PUT rP,r242
 	OR r246,r242,0
@@ -187,6 +187,11 @@ mmix_refill:
 	ADDU r242,r242,r240
 	ORL r242,6
 	JMPB .Ltranslated
+/* A present user PAGE_NONE leaf needs the normal fault and uaccess fixup. */
+.Lnoaccess:
+	GET r240,rYY
+	SRU r240,r240,43
+	BNZ r240,.Lfatal
 .Lmissing:
 	MMIX_CPU_PTR r240,MMIX_CPU_VECTOR_USER
 	LDOU r240,r240,0

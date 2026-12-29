@@ -296,6 +296,63 @@ static void user_rstack_reuse(struct kunit *test)
 	KUNIT_EXPECT_EQ(test, mmix_user_rstack_validate(state), 0);
 }
 
+static void user_rstack_publication(struct kunit *test)
+{
+	static const struct mmix_user_entry_ops ops = { .event = mmix_user_syscall };
+	static const unsigned int windows[] = { 0, 0, 230, 17, 17, 1, 0, 0 };
+	struct mmix_user_capture c = { 230, 0, 0x600000, 0x600000, 0x600000 };
+	struct mmix_user_rstack_state *stack = mmix_user_rstack_alloc();
+	struct pt_regs *regs = task_pt_regs(current), *saved;
+	struct mmix_user_entry *entry;
+	const struct user_regs_struct *user;
+	unsigned long *shadow;
+	unsigned int i, j;
+
+	KUNIT_ASSERT_NOT_NULL(test, stack);
+	KUNIT_ASSERT_EQ(test, kunit_add_action_or_reset(test, release_test_stack, stack), 0);
+	entry = kunit_kzalloc(test, sizeof(*entry), GFP_KERNEL);
+	KUNIT_ASSERT_NOT_NULL(test, entry);
+	saved = kunit_kmalloc(test, sizeof(*saved), GFP_KERNEL);
+	KUNIT_ASSERT_NOT_NULL(test, saved);
+	entry->stack = stack;
+	entry->ops = &ops;
+	user = &mmix_user_rstack_read(stack)->regs;
+	shadow = mmix_user_rstack_shadow(stack);
+	*saved = *regs;
+	/* An empty window alone does not establish a zero tail. */
+	memset(regs->regs, 0xa5, sizeof(regs->regs));
+	regs->r_l = 0;
+	for (i = 0; i < ARRAY_SIZE(windows); i++) {
+		c.r_l = windows[i];
+		for (j = 0; j < c.r_l; j++)
+			shadow[j] = (i + 1) * 256 + j;
+		shadow[c.r_l] = c.r_l;
+		shadow[c.r_l + MMIX_USER_SAVE_WORDS - 1] = c.r_g << 56;
+		entry->regs.regs[230] = i + 1;
+		entry->regs.regs[254] = MMIX_TASK_SIZE;
+		entry->regs.syscall_nr = i;
+		if (mmix_user_rstack_capture(stack, &c, 0x400000 + i * 4,
+					     entry->regs.regs + 230)) {
+			KUNIT_FAIL(test, "capture window %u", i);
+			break;
+		}
+		mmix_ptrace_publish_syscall(entry);
+		KUNIT_EXPECT_MEMEQ(test, regs->regs, user->regs, sizeof(regs->regs));
+		KUNIT_EXPECT_EQ(test, regs->r_l, c.r_l);
+		KUNIT_EXPECT_EQ(test, regs->pc, user->pc);
+		KUNIT_EXPECT_EQ(test, regs->syscall_nr, (long)i);
+	}
+	/* A full publication from a mutable snapshot must revoke tail reuse. */
+	mmix_user_rstack_state(stack)->regs.regs[229] = 1;
+	mmix_ptrace_publish_syscall(entry);
+	KUNIT_EXPECT_EQ(test, regs->regs[229], 1UL);
+	KUNIT_EXPECT_EQ(test, mmix_user_rstack_capture(stack, &c, 0x400000,
+						      entry->regs.regs + 230), 0);
+	mmix_ptrace_publish_syscall(entry);
+	KUNIT_EXPECT_EQ(test, regs->regs[229], 0UL);
+	*regs = *saved;
+}
+
 static int snapshot_worker(void *unused)
 {
 	return 0;
@@ -372,6 +429,7 @@ static struct kunit_case user_rstack_cases[] = { KUNIT_CASE(user_rstack_hardware
 						 KUNIT_CASE(user_rstack_validation),
 						 KUNIT_CASE(user_rstack_reuse),
 						 KUNIT_CASE(user_rstack_ownership),
+						 KUNIT_CASE(user_rstack_publication),
 						 {} };
 
 static struct kunit_suite user_rstack_suite = {

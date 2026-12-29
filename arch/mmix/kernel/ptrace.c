@@ -6,6 +6,7 @@
 #include <linux/sched/task_stack.h>
 #include <linux/slab.h>
 #include <linux/sched/signal.h>
+#include <asm/boot.h>
 #include <asm/elf.h>
 #include "user_entry.h"
 
@@ -51,6 +52,8 @@ static void copy_user_regs(struct pt_regs *to, const struct user_regs_struct *fr
 
 void mmix_ptrace_publish(struct mmix_user_entry *entry)
 {
+	/* Full publication also accepts snapshots outside native capture. */
+	entry->task_local_tail_valid = false;
 	copy_user_regs(&entry->regs, &mmix_user_rstack_read(entry->stack)->regs);
 	*task_pt_regs(current) = entry->regs;
 }
@@ -59,7 +62,8 @@ void mmix_ptrace_publish_syscall(struct mmix_user_entry *entry)
 {
 	const struct user_regs_struct *user = &mmix_user_rstack_read(entry->stack)->regs;
 	struct pt_regs *regs = task_pt_regs(current);
-	size_t offset = offsetof(struct pt_regs, pc);
+	const size_t offset = offsetof(struct pt_regs, regs[MMIX_BOOT_RG]);
+	unsigned long locals = user->r_l, old = MMIX_BOOT_RG;
 
 	if (entry->ops->event != mmix_user_syscall || entry->step_state ||
 	    READ_ONCE(current->ptrace) || !mmix_user_rstack_captured(entry->stack)) {
@@ -68,12 +72,21 @@ void mmix_ptrace_publish_syscall(struct mmix_user_entry *entry)
 	}
 
 	/*
-	 * Native entry already saved the globals. Locals return via UNSAVE,
-	 * so publish the logical bank directly to the full task frame.
+	 * The task frame is separate from the capture. Once its unused locals
+	 * are known zero, only a shrinking window can expose stale values.
+	 * Exec clears the frame and ptrace installs a validated bank and rL.
 	 */
+	if (entry->task_local_tail_valid && regs->r_l <= MMIX_BOOT_RG)
+		old = regs->r_l;
+	if (locals)
+		memcpy(regs->regs, user->regs, locals * sizeof(*regs->regs));
+	if (old > locals)
+		memset(regs->regs + locals, 0, (old - locals) * sizeof(*regs->regs));
+
+	/* The interrupted globals are already contiguous with the trap metadata. */
 	copy_user_specials(&entry->regs, user);
-	memcpy(regs->regs, user->regs, sizeof(regs->regs));
 	memcpy((char *)regs + offset, (char *)&entry->regs + offset, sizeof(*regs) - offset);
+	entry->task_local_tail_valid = true;
 }
 
 static void commit_state(struct task_struct *target, const struct mmix_user_state *next)

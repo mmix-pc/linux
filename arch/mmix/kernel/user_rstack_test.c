@@ -345,17 +345,28 @@ static void user_rstack_publication(struct kunit *test)
 		shadow[c.r_l + MMIX_USER_SAVE_WORDS - 1] = c.r_g << 56;
 		entry->regs.regs[230] = i + 1;
 		entry->regs.regs[254] = MMIX_TASK_SIZE;
+		entry->regs.r_s = c.r_s;
+		entry->regs.r_ww = 0x400000 + i * 4;
+		entry->regs.r_xx = BIT_ULL(63) | 0x10000;
 		entry->regs.syscall_nr = i;
+		entry->regs.syscall_args[5] = 0xdead0000 + i;
 		if (mmix_user_rstack_capture(stack, &c, 0x400000 + i * 4,
 					     entry->regs.regs + 230)) {
 			KUNIT_FAIL(test, "capture window %u", i);
 			break;
 		}
-		mmix_ptrace_publish_syscall(entry);
+		/* The logical bank wins over stale private register slots. */
+		entry->regs.regs[230] = 0;
+		entry->regs.r_l = 231;
+		KUNIT_EXPECT_PTR_EQ(test, mmix_ptrace_publish_syscall(entry), regs);
 		KUNIT_EXPECT_MEMEQ(test, regs->regs, user->regs, sizeof(regs->regs));
 		KUNIT_EXPECT_EQ(test, regs->r_l, c.r_l);
 		KUNIT_EXPECT_EQ(test, regs->pc, user->pc);
+		KUNIT_EXPECT_EQ(test, regs->r_s, c.r_s);
+		KUNIT_EXPECT_EQ(test, regs->r_ww, entry->regs.r_ww);
+		KUNIT_EXPECT_EQ(test, regs->r_xx, entry->regs.r_xx);
 		KUNIT_EXPECT_EQ(test, regs->syscall_nr, (long)i);
+		KUNIT_EXPECT_EQ(test, regs->syscall_args[5], entry->regs.syscall_args[5]);
 	}
 	/* A full publication from a mutable snapshot must revoke tail reuse. */
 	mmix_user_rstack_state(stack)->regs.regs[229] = 1;

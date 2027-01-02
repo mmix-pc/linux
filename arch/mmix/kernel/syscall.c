@@ -103,9 +103,8 @@ bool mmix_syscall_guardable(unsigned long nr)
 
 int mmix_user_syscall(struct mmix_user_entry *entry, void *data)
 {
-	struct pt_regs *regs = &entry->regs;
-	unsigned long nr;
-	unsigned long *args = regs->syscall_args;
+	struct pt_regs *regs;
+	unsigned long nr, *args;
 	syscall_fn function;
 	bool trace;
 	long result = -ENOSYS;
@@ -114,11 +113,10 @@ int mmix_user_syscall(struct mmix_user_entry *entry, void *data)
 		return mmix_user_fault(entry, data);
 	/* Every syscall, including nonreturning services, has one entry boundary. */
 	local_irq_enable();
-	mmix_ptrace_publish_syscall(entry);
+	regs = mmix_ptrace_publish_syscall(entry);
 	entry->syscall_entry = true;
 	trace = test_syscall_work(SYSCALL_TRACE);
-	if (trace &&
-	    !ptrace_report_syscall_permit_entry(task_pt_regs(current))) {
+	if (trace && !ptrace_report_syscall_permit_entry(regs)) {
 		entry->syscall_entry = false;
 		local_irq_disable();
 		return 0;
@@ -126,6 +124,7 @@ int mmix_user_syscall(struct mmix_user_entry *entry, void *data)
 	entry->syscall_entry = false;
 	entry->syscall_exit_pending = true;
 	nr = regs->syscall_nr;
+	args = regs->syscall_args;
 	if (entry->ptrace_redirect) {
 		local_irq_disable();
 		return 0;
@@ -195,7 +194,7 @@ int mmix_user_syscall(struct mmix_user_entry *entry, void *data)
 		current->thread.exec_pending = false;
 		entry->stack = current->thread.user_state;
 		entry->shadow_physical = __pa(mmix_user_rstack_shadow(entry->stack));
-		*regs = *task_pt_regs(current);
+		entry->regs = *regs;
 		return 0;
 	}
 	/*
@@ -220,7 +219,7 @@ int mmix_user_syscall(struct mmix_user_entry *entry, void *data)
 	if (entry->ptrace_redirect)
 		return 0;
 	entry->syscall_result = nr != -1UL;
-	regs->regs[231] = result;
+	entry->regs.regs[231] = result;
 	mmix_user_rstack_set_result(entry->stack, result);
 	return 0;
 }

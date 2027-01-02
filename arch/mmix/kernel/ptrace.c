@@ -58,17 +58,17 @@ void mmix_ptrace_publish(struct mmix_user_entry *entry)
 	*task_pt_regs(current) = entry->regs;
 }
 
-void mmix_ptrace_publish_syscall(struct mmix_user_entry *entry)
+struct pt_regs *mmix_ptrace_publish_syscall(struct mmix_user_entry *entry)
 {
 	const struct user_regs_struct *user = &mmix_user_rstack_read(entry->stack)->regs;
 	struct pt_regs *regs = task_pt_regs(current);
-	const size_t offset = offsetof(struct pt_regs, regs[MMIX_BOOT_RG]);
+	const size_t offset = offsetof(struct pt_regs, r_bb);
 	unsigned long locals = user->r_l, old = MMIX_BOOT_RG;
 
 	if (entry->ops->event != mmix_user_syscall || entry->step_state ||
 	    READ_ONCE(current->ptrace) || !mmix_user_rstack_captured(entry->stack)) {
 		mmix_ptrace_publish(entry);
-		return;
+		return regs;
 	}
 
 	/*
@@ -83,10 +83,19 @@ void mmix_ptrace_publish_syscall(struct mmix_user_entry *entry)
 	if (old > locals)
 		memset(regs->regs + locals, 0, (old - locals) * sizeof(*regs->regs));
 
-	/* The interrupted globals are already contiguous with the trap metadata. */
-	copy_user_specials(&entry->regs, user);
+	/*
+	 * Build the syscall frame once, at the publication boundary.
+	 * The logical bank supplies user state. Only the spill frontier,
+	 * trap metadata and original syscall arguments need the private
+	 * frame, which remains the authority for privileged return.
+	 */
+	memcpy(regs->regs + MMIX_BOOT_RG, user->regs + MMIX_BOOT_RG,
+	       sizeof(regs->regs) - MMIX_BOOT_RG * sizeof(*regs->regs));
+	copy_user_specials(regs, user);
+	regs->r_s = entry->regs.r_s;
 	memcpy((char *)regs + offset, (char *)&entry->regs + offset, sizeof(*regs) - offset);
 	entry->task_local_tail_valid = true;
+	return regs;
 }
 
 static void commit_state(struct task_struct *target, const struct mmix_user_state *next)

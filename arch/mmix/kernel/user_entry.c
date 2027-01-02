@@ -8,6 +8,7 @@
 #include <linux/sched.h>
 #include <linux/slab.h>
 #include <linux/sched/signal.h>
+#include <linux/task_work.h>
 #include <linux/uaccess.h>
 #include <asm/irq_regs.h>
 #include <asm/rstack.h>
@@ -209,6 +210,18 @@ static int prepare_return(struct mmix_user_entry *entry, bool reuse_save)
 	return 0;
 }
 
+static bool syscall_needs_restart(long result)
+{
+	return result == -ERESTARTSYS || result == -ERESTARTNOINTR ||
+	       result == -ERESTARTNOHAND || result == -ERESTART_RESTARTBLOCK;
+}
+
+static bool user_work_pending(void)
+{
+	return read_thread_flags() & (_TIF_NEED_RESCHED | _TIF_SIGPENDING |
+				      _TIF_NOTIFY_SIGNAL | _TIF_NOTIFY_RESUME);
+}
+
 /* Called with IRQs disabled; every sleepable operation is followed by a recheck. */
 static int return_to_user(struct mmix_user_entry *entry)
 {
@@ -264,9 +277,7 @@ static int return_to_user(struct mmix_user_entry *entry)
 	if (entry->step_state == MMIX_STEP_SYSCALL) {
 		long result = entry->regs.regs[231];
 
-		if (entry->syscall_result &&
-		    (result == -ERESTARTSYS || result == -ERESTARTNOINTR ||
-		     result == -ERESTARTNOHAND || result == -ERESTART_RESTARTBLOCK))
+		if (entry->syscall_result && syscall_needs_restart(result))
 			entry->step_state = MMIX_STEP_REQUESTED;
 		else
 			mmix_step_complete(entry);
@@ -274,6 +285,21 @@ static int return_to_user(struct mmix_user_entry *entry)
 	for (;;) {
 		u32 insn = 0;
 		unsigned long pc;
+
+		/*
+		 * Only the first, untraced exit can bypass signal selection.
+		 * get_signal() also runs task work, and even without a signal
+		 * we may owe a mask restore or a restart.
+		 */
+		if (reuse_save && regs_published && !user_work_pending() &&
+		    !task_work_pending(current) && !test_restore_sigmask() &&
+		    !entry->step_completed && !entry->step_tracer &&
+		    !syscall_needs_restart(entry->regs.regs[231])) {
+			entry->syscall_result = false;
+			regs_published = false;
+			error = 0;
+			goto prepare;
+		}
 
 		local_irq_enable();
 		if (need_resched()) {
@@ -299,6 +325,7 @@ static int return_to_user(struct mmix_user_entry *entry)
 		if (!READ_ONCE(current->ptrace) ||
 		    (entry->step_tracer && READ_ONCE(current->parent) != entry->step_tracer))
 			mmix_step_cancel(entry);
+prepare:
 		/*
 		 * A deferred service already built the return image. Tracing,
 		 * resume work or a writable borrow (signal delivery or restart)
@@ -324,8 +351,7 @@ static int return_to_user(struct mmix_user_entry *entry)
 			if (error)
 				continue;
 		}
-		if (!(read_thread_flags() & (_TIF_NEED_RESCHED | _TIF_SIGPENDING |
-					     _TIF_NOTIFY_SIGNAL | _TIF_NOTIFY_RESUME))) {
+		if (!user_work_pending()) {
 			if (entry->step_state == MMIX_STEP_REQUESTED) {
 				if (insn >> 24 == 0xf9) {
 					error = mmix_step_resume(entry, insn);

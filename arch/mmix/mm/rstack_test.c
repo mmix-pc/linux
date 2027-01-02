@@ -179,6 +179,20 @@ static void owned_domains(struct kunit *test)
 		KUNIT_EXPECT_EQ(test, value, 0x12345678UL);
 		KUNIT_EXPECT_EQ(test, vm_munmap(address, PAGE_SIZE), 0);
 	}
+	/* A failed retirement must restore ownership and writable coverage. */
+	mmix_rstack_domain_fail_release();
+	KUNIT_EXPECT_EQ(test, mmix_rstack_domain_release(mm, root), -ENOMEM);
+	KUNIT_EXPECT_EQ(test, vm_munmap(base, PAGE_SIZE), -EPERM);
+	domain = mmix_rstack_domain_begin(mm, root, base, SZ_1M);
+	KUNIT_EXPECT_FALSE(test, IS_ERR(domain));
+	if (!IS_ERR(domain)) {
+		KUNIT_EXPECT_EQ(test, put_user(value, (unsigned long __user *)base), 0);
+		mmix_rstack_domain_end(mm, domain);
+	}
+	domain = mmix_rstack_domain_begin(mm, root, base + SZ_1M, 0);
+	KUNIT_EXPECT_FALSE(test, IS_ERR(domain));
+	if (!IS_ERR(domain))
+		mmix_rstack_domain_end(mm, domain);
 	domain = mmix_rstack_domain_begin(mm, root, base - 8, 8);
 	KUNIT_EXPECT_TRUE(test, IS_ERR(domain));
 	if (!IS_ERR(domain))

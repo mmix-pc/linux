@@ -27,6 +27,7 @@ struct mmix_rstack_domain {
 	unsigned int claims;
 	unsigned int children;
 	bool managed;
+	bool backing_valid;
 };
 
 struct mmix_rstack_owner {
@@ -227,14 +228,36 @@ void mmix_rstack_mm_destroy(struct mm_struct *mm)
 	mm->context.rstacks = NULL;
 }
 
+static bool backing_mapped(struct mm_struct *mm, unsigned long base,
+			   unsigned long start, size_t len)
+{
+	unsigned long end = start + len;
+	struct vm_area_struct *vma;
+
+	mmap_assert_locked(mm);
+	/* An empty window at the top still belongs to the preceding byte. */
+	vma = find_vma(mm, !len && start == base + RSTACK_BACKING_SIZE ? start - 1 : start);
+	for (;;) {
+		if (!vma || vma->vm_start > start || !vma_is_arch_owned(vma) ||
+		    !(vma->vm_flags & VM_WRITE))
+			return false;
+		if (vma->vm_end >= end)
+			return true;
+		start = vma->vm_end;
+		vma = find_vma(mm, start);
+	}
+}
+
 static void mark_domain(struct mm_struct *mm, struct mmix_rstack_domain *domain,
 			bool owned)
 {
 	VMA_ITERATOR(vmi, mm, domain->start);
+	unsigned long base = domain->start + PAGE_SIZE;
 	unsigned long end = domain->start + RSTACK_DOMAIN_SIZE;
 	struct vm_area_struct *vma;
 
 	mmap_assert_write_locked(mm);
+	domain->backing_valid = false;
 	for_each_vma_range(vmi, vma, end) {
 		if (owned) {
 			/* READ_IMPLIES_EXEC must not make register backing executable. */
@@ -245,6 +268,8 @@ static void mark_domain(struct mm_struct *mm, struct mmix_rstack_domain *domain,
 			vm_flags_clear(vma, VM_ARCH_1);
 		}
 	}
+	if (owned)
+		domain->backing_valid = backing_mapped(mm, base, base, RSTACK_BACKING_SIZE);
 }
 
 static int create_domain(struct mm_struct *mm, struct mmix_rstack_owner *owner,
@@ -311,6 +336,12 @@ static int create_domain(struct mm_struct *mm, struct mmix_rstack_owner *owner,
 		goto rollback_slot;
 	}
 	mark_domain(mm, domain, true);
+	if (!domain->backing_valid) {
+		mark_domain(mm, domain, false);
+		do_munmap(mm, address, RSTACK_DOMAIN_SIZE, NULL);
+		error = -EFAULT;
+		goto rollback_slot;
+	}
 	refcount_set(&domain->refs, 1);
 	if (owner) {
 		owner->ids[owner->count++] = domain->id;
@@ -400,6 +431,11 @@ int mmix_rstack_rebind_peer(struct mmix_rstack_owner *owner, unsigned long base,
 	    refcount_read(&domain->refs) != 1 || domain->children ||
 	    domain->start + PAGE_SIZE != base)
 		goto out;
+	if (!domain->backing_valid || !backing_mapped(mm, base, base, RSTACK_BACKING_SIZE)) {
+		domain->backing_valid = false;
+		err = -EFAULT;
+		goto out;
+	}
 	rb_erase(&domain->node, &mm->context.rstacks->index);
 	domain->id = owner->ids[0] = id;
 	index_domain(mm->context.rstacks, domain);
@@ -419,12 +455,13 @@ static int unmap_domain(struct mm_struct *mm, struct mmix_rstack_domain *domain)
 	if (mm != current->mm)
 		return -EINVAL;
 
-	#ifdef CONFIG_MMIX_BOOT_TEST
-	if (atomic_xchg(&release_failure, 0))
-		return -ENOMEM;
-#endif
 	mark_domain(mm, domain, false);
-	error = do_munmap(mm, domain->start, RSTACK_DOMAIN_SIZE, NULL);
+#ifdef CONFIG_MMIX_BOOT_TEST
+	if (atomic_xchg(&release_failure, 0))
+		error = -ENOMEM;
+	else
+#endif
+		error = do_munmap(mm, domain->start, RSTACK_DOMAIN_SIZE, NULL);
 	if (error) {
 		mark_domain(mm, domain, true);
 		return error;
@@ -634,7 +671,6 @@ struct mmix_rstack_domain *mmix_rstack_domain_begin(struct mm_struct *mm, u64 id
 {
 	struct mmix_rstack_registry *registry = mm->context.rstacks;
 	struct mmix_rstack_domain *domain;
-	struct vm_area_struct *vma;
 	unsigned long base, end;
 
 	if (mm != current->mm)
@@ -647,28 +683,27 @@ struct mmix_rstack_domain *mmix_rstack_domain_begin(struct mm_struct *mm, u64 id
 	domain = find_domain(mm, current->thread.rstack_chain);
 	while (domain && domain->id != id)
 		domain = find_domain(mm, domain->parent);
-	if (!domain)
+	if (!domain || !domain->backing_valid)
 		goto invalid;
 	base = domain->start + PAGE_SIZE;
 	end = base + RSTACK_BACKING_SIZE;
 	if (start < base || start > end || len > end - start)
 		goto invalid;
-	mmap_read_lock(mm);
-	end = start + len;
-	vma = find_vma(mm, start == end && start == base + RSTACK_BACKING_SIZE ? start - 1 : start);
-	for (;;) {
-		if (!vma || !vma_is_arch_owned(vma) || !(vma->vm_flags & VM_WRITE) ||
-		    vma->vm_start > start) {
-			mmap_read_unlock(mm);
+	/*
+	 * VM_ARCH_1 excludes replacement and protection changes. Splits
+	 * preserve coverage. Only retirement under the registry lock can
+	 * remove ownership, including across the faultable backing copy.
+	 */
+	if (IS_ENABLED(CONFIG_MMIX_BOOT_TEST) || IS_ENABLED(CONFIG_DEBUG_VM)) {
+		bool valid;
+
+		mmap_read_lock(mm);
+		valid = backing_mapped(mm, base, start, len);
+		mmap_read_unlock(mm);
+		if (WARN_ON_ONCE(!valid))
 			goto invalid;
-		}
-		if (vma->vm_end >= end)
-			break;
-		start = vma->vm_end;
-		vma = find_vma(mm, start);
 	}
 	refcount_inc(&domain->refs);
-	mmap_read_unlock(mm);
 	return domain;
 invalid:
 	rt_mutex_unlock(&registry->lock);
@@ -706,19 +741,25 @@ int mmix_rstack_dup_mmap(struct mm_struct *oldmm, struct mm_struct *mm)
 		source = find_domain(oldmm, id);
 		if (!source)
 			return -EINVAL;
-		domain = kmemdup(source, sizeof(*domain), GFP_KERNEL);
+		domain = kzalloc_obj(*domain);
 		if (!domain)
 			return -ENOMEM;
+		domain->id = source->id;
+		domain->parent = source->parent;
+		domain->start = source->start;
+		domain->depth = source->depth;
+		mark_domain(mm, domain, true);
+		if (!domain->backing_valid) {
+			kfree(domain);
+			return -EFAULT;
+		}
 		refcount_set(&domain->refs, 1);
-		domain->claims = 0;
-		domain->managed = false;
 		/* Only the active chain is copied, from leaf towards its root. */
 		domain->children = registry->count ? 1 : 0;
 		index_domain(registry, domain);
 		list_add_tail(&domain->list, &registry->domains);
 		account_domain(1);
 		registry->count++;
-		mark_domain(mm, domain, true);
 		id = domain->parent;
 	}
 	return 0;

@@ -51,6 +51,8 @@ int mmix_user_rstack_validate_owned(const struct mmix_user_rstack_state *stack);
 int mmix_user_rstack_materialize(struct mmix_user_rstack_state *stack,
 				 int (*write)(void *, unsigned long, const void *, size_t),
 				 void *arg);
+bool mmix_user_rstack_reuse_shadow(struct mmix_user_rstack_state *stack,
+				   unsigned long base, unsigned long top);
 /* Caller owns a validated snapshot that has not changed since materialization. */
 void mmix_user_rstack_build_validated_shadow(struct mmix_user_rstack_state *stack,
 					     unsigned long *base, unsigned long *top);

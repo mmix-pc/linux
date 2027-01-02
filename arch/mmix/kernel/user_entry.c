@@ -124,7 +124,7 @@ static bool admit_guarded_syscall(struct mmix_user_entry *entry)
 	return true;
 }
 
-static int prepare_return(struct mmix_user_entry *entry)
+static int prepare_return(struct mmix_user_entry *entry, bool reuse_save)
 {
 	const struct mmix_user_state *state = mmix_user_rstack_read(entry->stack);
 	struct mmix_rstack_domain *domain = NULL;
@@ -168,14 +168,18 @@ static int prepare_return(struct mmix_user_entry *entry)
 		entry->rstack_query_pending = false;
 	}
 	if (!error) {
-		/*
-		 * The native writer only copies out. Clearing a validated
-		 * pending window and setting global r231 preserve validity.
-		 */
-		if (entry->ops->write == mmix_user_write)
+		if (reuse_save)
+			reuse_save = mmix_user_rstack_reuse_shadow(entry->stack, entry->shadow_base,
+								   entry->user_top);
+		if (reuse_save) {
+			base = entry->shadow_base;
+			top = entry->user_top;
+		} else if (entry->ops->write == mmix_user_write) {
+			/* Draining pending words and setting r231 preserve validation. */
 			mmix_user_rstack_build_validated_shadow(entry->stack, &base, &top);
-		else
+		} else {
 			error = mmix_user_rstack_prepare(entry->stack, &base, &top);
+		}
 	}
 	local_irq_restore(flags);
 	if (error)
@@ -194,13 +198,13 @@ static int prepare_return(struct mmix_user_entry *entry)
 	}
 	if (entry->step_state && entry->regs.r_xx >> 32 == 0x03000000UL)
 		entry->regs.r_zz &= ~1UL;
-	/* Native return restores locals from the shadow; stepping keeps a full view. */
-	if (entry->ops == &native_ops && !entry->step_state)
-		memcpy(entry->regs.regs + 230, state->regs.regs + 230,
-		       26 * sizeof(*entry->regs.regs));
-	else
+	/* Direct completion already has the interrupted r253-r255. */
+	if (entry->ops != &native_ops || entry->step_state)
 		memcpy(entry->regs.regs, mmix_user_rstack_state(entry->stack)->regs.regs,
 		       sizeof(entry->regs.regs));
+	else if (!reuse_save)
+		memcpy(entry->regs.regs + 230, state->regs.regs + 230,
+		       26 * sizeof(*entry->regs.regs));
 	entry->rstack_sync_pending = false;
 	return 0;
 }
@@ -209,11 +213,11 @@ static int prepare_return(struct mmix_user_entry *entry)
 static int return_to_user(struct mmix_user_entry *entry)
 {
 	bool native = entry->ops->write == mmix_user_write && current->thread.rstack_chain;
-	bool regs_published = false, prepared = false;
+	bool regs_published = false, prepared = false, reuse_save = false;
 	int error;
 
 	if (!native) {
-		error = prepare_return(entry);
+		error = prepare_return(entry, false);
 		if (IS_ENABLED(CONFIG_AUDITSYSCALL) && !error && entry->syscall_exit_pending) {
 			entry->syscall_exit_pending = false;
 			local_irq_enable();
@@ -224,7 +228,7 @@ static int return_to_user(struct mmix_user_entry *entry)
 	}
 	/* Complete deferred services before a syscall-exit or signal-delivery stop. */
 	if (entry->rstack_sync_pending || entry->rstack_query_pending) {
-		error = prepare_return(entry);
+		error = prepare_return(entry, false);
 		if (error)
 			return error;
 		prepared = entry->ops == &native_ops && !entry->step_state;
@@ -237,10 +241,12 @@ static int return_to_user(struct mmix_user_entry *entry)
 		 */
 		if (entry->ops == &native_ops && entry->syscall_result &&
 		    !entry->step_state && !READ_ONCE(current->ptrace) &&
-		    mmix_user_rstack_captured(entry->stack))
+		    mmix_user_rstack_captured(entry->stack)) {
 			task_pt_regs(current)->regs[231] = entry->regs.regs[231];
-		else
+			reuse_save = !prepared && !entry->context_gateway;
+		} else {
 			mmix_ptrace_publish(entry);
+		}
 		local_irq_enable();
 		/* Deferred results are final; an exit tracer may still replace them. */
 		if (IS_ENABLED(CONFIG_AUDITSYSCALL))
@@ -283,6 +289,7 @@ static int return_to_user(struct mmix_user_entry *entry)
 		if (!regs_published)
 			mmix_ptrace_publish(entry);
 		prepared &= regs_published;
+		reuse_save &= regs_published;
 		regs_published = false;
 		error = mmix_signal_pending(entry, false);
 		local_irq_disable();
@@ -298,11 +305,12 @@ static int return_to_user(struct mmix_user_entry *entry)
 		 * invalidates reuse. Always do the final IRQ-off work check.
 		 */
 		if (!prepared || entry->step_state || !mmix_user_rstack_captured(entry->stack)) {
-			error = prepare_return(entry);
+			error = prepare_return(entry, reuse_save && !error && !entry->step_state);
 			if (error)
 				return error;
 		}
 		prepared = false;
+		reuse_save = false;
 		/* Signal delivery can replace a requested partial return with fresh code. */
 		if (entry->step_state == MMIX_STEP_REPLAY && entry->regs.r_xx >> 63)
 			entry->step_state = MMIX_STEP_REQUESTED;

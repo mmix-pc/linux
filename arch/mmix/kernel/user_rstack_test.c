@@ -5,6 +5,7 @@
 #include <linux/delay.h>
 #include <linux/sched/task.h>
 #include <linux/slab.h>
+#include <linux/unistd.h>
 #include "user_entry.h"
 #include "user_rstack_test.h"
 
@@ -286,9 +287,23 @@ static void user_rstack_reuse(struct kunit *test)
 	KUNIT_EXPECT_EQ(test, state->regs.regs[0], 42ULL);
 	KUNIT_EXPECT_EQ(test, mmix_user_rstack_validate(state), 0);
 
+	/* The original SAVE contains scratch globals. Repair the whole bank. */
+	mmix_user_rstack_set_result(stack, -EINTR);
+	mmix_user_rstack_set_syscall(stack, __NR_getpid);
+	KUNIT_ASSERT_EQ(test, mmix_user_rstack_materialize(stack, mmix_user_write, NULL), 0);
+	KUNIT_EXPECT_FALSE(test, mmix_user_rstack_reuse_shadow(stack, c.start + PAGE_SIZE,
+							       c.r_o + 40 * 8));
+	KUNIT_EXPECT_FALSE(test, mmix_user_rstack_reuse_shadow(stack, c.start, c.r_o + 39 * 8));
+	KUNIT_ASSERT_TRUE(test, mmix_user_rstack_reuse_shadow(stack, c.start, c.r_o + 40 * 8));
+	KUNIT_EXPECT_MEMEQ(test, shadow + 2, state->regs.regs + 230, sizeof(globals));
+	KUNIT_EXPECT_EQ(test, shadow[0], 42UL);
+	KUNIT_EXPECT_EQ(test, shadow[1], 1UL);
+	KUNIT_EXPECT_EQ(test, shadow[40], 230UL << 56);
+
 	/* A writable borrow invalidates both the result and the tail shortcuts. */
 	writable = mmix_user_rstack_state(stack);
 	KUNIT_EXPECT_FALSE(test, mmix_user_rstack_captured(stack));
+	KUNIT_EXPECT_FALSE(test, mmix_user_rstack_reuse_shadow(stack, c.start, c.r_o + 40 * 8));
 	writable->regs.regs[229] = 1;
 	writable->pending.data[MMIX_RSTACK_MAX_WORDS - 1] = 1;
 	KUNIT_EXPECT_EQ(test, mmix_user_rstack_validate_owned(stack), -EINVAL);

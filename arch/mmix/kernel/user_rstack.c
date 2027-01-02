@@ -360,6 +360,28 @@ int mmix_user_rstack_materialize(struct mmix_user_rstack_state *stack,
 	return error;
 }
 
+/*
+ * Only the first native syscall return can offer the original SAVE.
+ * Materialization from an intact capture proves that locals and specials
+ * survived unchanged. Check its window as well, since draining pending
+ * words can move the base. Never use the scratch globals saved by entry.
+ */
+bool mmix_user_rstack_reuse_shadow(struct mmix_user_rstack_state *stack,
+				   unsigned long base, unsigned long top)
+{
+	const struct user_regs_struct *r = &stack->state.regs;
+	unsigned long *locals;
+
+	if (stack->snapshot != MMIX_SNAPSHOT_MATERIALIZED ||
+	    base != (stack->state.pending.start & PAGE_MASK) ||
+	    top != r->r_o + (r->r_l + MMIX_USER_SAVE_WORDS - 1) * sizeof(*locals))
+		return false;
+
+	locals = stack->shadow + (r->r_o - base);
+	memcpy(locals + r->r_l + 1, r->regs + 230, 26 * sizeof(*locals));
+	return true;
+}
+
 void mmix_user_rstack_build_validated_shadow(struct mmix_user_rstack_state *stack,
 					     unsigned long *base, unsigned long *top)
 {

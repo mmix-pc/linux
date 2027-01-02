@@ -4,6 +4,7 @@
 #include <linux/workqueue.h>
 #include <linux/mm.h>
 #include <linux/reboot.h>
+#include <linux/sched/signal.h>
 #include <linux/sched/task.h>
 #include <linux/slab.h>
 #include <linux/vmalloc.h>
@@ -35,6 +36,47 @@ unsigned long mmix_rstack_allocated(void)
 unsigned long mmix_rstack_released(void)
 {
 	return atomic_long_read(&rstack_releases);
+}
+
+static unsigned long count_stack_owners(unsigned long *workers)
+{
+	struct task_struct *group, *task;
+	unsigned long owners = 0;
+	unsigned int cpu;
+
+	*workers = 0;
+	rcu_read_lock();
+	for_each_process_thread(group, task) {
+		unsigned int flags = READ_ONCE(task->flags);
+
+		if ((flags & PF_EXITING) || !READ_ONCE(task->thread.rstack))
+			continue;
+		owners++;
+		if (flags & PF_WQ_WORKER)
+			(*workers)++;
+	}
+	/* Idle threads are outside the process list. The boot stack is static. */
+	for_each_possible_cpu(cpu) {
+		task = idle_task(cpu);
+		if (task && READ_ONCE(task->thread.rstack))
+			owners++;
+	}
+	rcu_read_unlock();
+	return owners;
+}
+
+/* A reaped task can retain its stack through final put and deferred work. */
+bool mmix_rstack_snapshot(unsigned long *allocated, unsigned long *released,
+			  unsigned long *workers)
+{
+	unsigned long owners, again;
+
+	*allocated = mmix_rstack_allocated();
+	*released = mmix_rstack_released();
+	owners = count_stack_owners(workers);
+	return *allocated >= *released && *allocated - *released == owners &&
+		count_stack_owners(&again) == owners && *workers == again &&
+		*allocated == mmix_rstack_allocated() && *released == mmix_rstack_released();
 }
 #endif
 

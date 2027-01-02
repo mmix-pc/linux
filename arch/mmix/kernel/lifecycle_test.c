@@ -24,37 +24,11 @@ struct lifecycle_stacks {
 	unsigned long residual;
 };
 
-static unsigned long lifecycle_stack_workers(void)
-{
-	struct task_struct *group, *task;
-	unsigned long count = 0;
-
-	rcu_read_lock();
-	for_each_process_thread(group, task) {
-		if ((READ_ONCE(task->flags) & PF_WQ_WORKER) &&
-		    READ_ONCE(task->thread.rstack))
-			count++;
-	}
-	rcu_read_unlock();
-	return count;
-}
-
 static bool lifecycle_stack_snapshot(struct lifecycle_stacks *stacks)
 {
-	unsigned long allocated, released, workers;
-
-	allocated = mmix_rstack_allocated();
-	released = mmix_rstack_released();
-	workers = lifecycle_stack_workers();
-	if (workers != lifecycle_stack_workers() ||
-	    allocated != mmix_rstack_allocated() ||
-	    released != mmix_rstack_released() || allocated < released ||
-	    workers > allocated - released)
+	if (!mmix_rstack_snapshot(&stacks->allocated, &stacks->released, &stacks->workers))
 		return false;
-	stacks->allocated = allocated;
-	stacks->released = released;
-	stacks->workers = workers;
-	stacks->residual = allocated - released - workers;
+	stacks->residual = stacks->allocated - stacks->released - stacks->workers;
 	return true;
 }
 
@@ -130,7 +104,7 @@ static void lifecycle_cycles(struct kunit *test)
 	struct file *file;
 	unsigned long words[] = { DATA + 65, 0 };
 	unsigned long delay[] = { 0, 10000000 };
-	long baseline = mmix_user_rstack_live();
+	long baseline;
 	struct lifecycle_stacks before = {}, after = {};
 	bool stable = false;
 	size_t length = mmix_lifecycle_image_end - mmix_lifecycle_image;
@@ -141,6 +115,7 @@ static void lifecycle_cycles(struct kunit *test)
 	for (i = 0; i < 100 && !lifecycle_stack_snapshot(&before); i++)
 		usleep_range(10000, 11000);
 	KUNIT_ASSERT_LT(test, i, 100U);
+	baseline = mmix_user_rstack_live();
 
 	mm = mm_alloc();
 	KUNIT_ASSERT_NOT_NULL(test, mm);

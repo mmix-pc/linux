@@ -41,6 +41,11 @@ int mmix_user_write(void *data, unsigned long address, const void *source, size_
 	unsigned long flags;
 	unsigned long left;
 
+	/* Native preparation already enabled both external interrupt sources. */
+	local_save_flags(flags);
+	if ((flags & MMIX_IRQ_EXTERNAL) == MMIX_IRQ_EXTERNAL)
+		return copy_to_user((void __user *)address, source, size) ? -EFAULT : 0;
+
 	local_irq_save(flags);
 	local_irq_enable();
 	left = copy_to_user((void __user *)address, source, size);
